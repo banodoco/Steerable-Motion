@@ -1,0 +1,42 @@
+api: 1
+summary: MiniMax H3 audiovisual transformation (i2v, v2v, video-edit) on the one generate path.
+example: astrid media generate video --entry h3 --request request.json --asset-map assets.json
+effects: none
+ready_root: ../../workflows
+entries:
+  - id: h3
+    kind: video
+    modes: [i2v, v2v, video-edit]
+    # Unbound discovery uses the default video_ref graph. The private file
+    # stays out of the ready-template catalog. Build still selects each job.
+    bundle: native_v2v_discovery/_v2v.py
+    default_mode: v2v
+    # No model needs are declared here: build's graph carries its own model rows (requirements()).
+    needs: []
+    inputs:
+      # Either a request document with its asset map, or the kind's plain inputs: a prompt with
+      # image_ref (i2v: one reference image) or video_ref (v2v: the whole clip regenerated).
+      # build writes the same request.v1 document from the plain inputs (hooks.py:_plain_request).
+      - {name: request, type: file, required: false, description: "H3 request document (request.v1 or request.v2 JSON). Native v2 supports output.size for generation, masked edit, Character Swap and prefix continuation: each dimension 32–16384 in multiples of 32, subject to the route checks. Without output.size the canvas is the default 1024x576, including for prefix continuation; a default, not a hard limit."}
+      - {name: asset_map, type: file_map, allow_output_handle_keys: true, required: false, description: "Local files for asset names; project media handles in the request resolve automatically."}
+      - {name: prompt, type: string, required: false, description: "What to generate, when no request document is given."}
+      - {name: image_ref, type: file, required: false, description: "Reference image for i2v (named <Picture 1> in the prompt)."}
+      - {name: video_ref, type: file, required: false, description: "Source clip for v2v; H3 conforms it to the default 1024x576 canvas (plain inputs cannot set output.size; use a request document for another size) and 24 fps, at most 15 s."}
+      - {name: frames, type: integer, required: false, description: "Length of an i2v result in frames at 24 fps (default 120)."}
+      - {name: seed, type: integer, required: false}
+      - {name: steps, type: integer, required: false}
+    binds: {}
+    defaults: {}
+    # MiniMax H3 is the video default; a user pin (astrid generate defaults set) overrides it.
+    default_for:
+      - {kind: video, mode: i2v, priority: 100}
+      - {kind: video, mode: v2v, priority: 100}
+      - {kind: video, mode: video-edit, priority: 100}
+build: hooks.py:build
+after_outputs: hooks.py:after_outputs
+inspect_inputs: hooks.py:inspect_inputs
+capabilities: hooks.py:capabilities
+producer_evidence:
+  capability: h3.resolved-job-view.v1
+  max_bytes: 131072
+publish_source: true

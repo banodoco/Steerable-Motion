@@ -1,0 +1,17 @@
+{
+  "comfyui": {
+    "repository": "https://github.com/Comfy-Org/ComfyUI.git",
+    "revision": "6bfaacc67c2103481e5f0c84d75257cd0581d86a"
+  },
+  "packages": {
+    "torch": "2.10.0+cpu",
+    "comfy-kitchen": "0.2.35",
+    "comfy-aimdo": "0.5.5",
+    "transformers": "4.57.6",
+    "einops": "0.8.2",
+    "safetensors": "0.7.0",
+    "scipy": "1.17.0",
+    "torchsde": "0.2.6",
+    "torchvision": "0.25.0+cpu"
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "source-free",
+    "purpose": "Generate video and audio from a prompt.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "number",
+        "help": "duration",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "prompt",
+        "source": {
+          "set": "prompt"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": []
+  }
+}
