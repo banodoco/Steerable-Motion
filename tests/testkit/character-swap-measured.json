@@ -1,0 +1,1114 @@
+{
+  "accepted_key_count": 208,
+  "adapter_tensor_count": 416,
+  "api": 1,
+  "asset": {
+    "bytes": 155110320,
+    "filename": "h3_character_swap_pro4500_1000.safetensors",
+    "repository": "akatz-ai/MiniMax-H3-Character-Swap-LoRA",
+    "revision": "62407e0cc8089c363abd9ce4b0b27662abb237af",
+    "sha256": "4b2a3f420ae804c0aa3422761ff84dbd1bf52eef6900ffab6d2e66df63cb4e79"
+  },
+  "engine": {
+    "comfyui": {
+      "repository": "https://github.com/Comfy-Org/ComfyUI.git",
+      "revision": "6bfaacc67c2103481e5f0c84d75257cd0581d86a"
+    },
+    "packages": {
+      "comfy-aimdo": "0.5.5",
+      "comfy-kitchen": "0.2.35",
+      "einops": "0.8.2",
+      "safetensors": "0.7.0",
+      "scipy": "1.17.0",
+      "torch": "2.10.0+cpu",
+      "torchsde": "0.2.6",
+      "torchvision": "0.25.0+cpu",
+      "transformers": "4.57.6"
+    }
+  },
+  "limits": [
+    "real pinned adapter bytes; meta base tensors; no production inference",
+    "topology is pinned engine defaults, not a downloaded base checkpoint",
+    "does not measure other adapters or authorize a generic wildcard replacement"
+  ],
+  "receipt_digest": "9ef711f759de9d863f5f57ba024ebc9937f056225c284a22689ac8225ced6f60",
+  "shape_application": {
+    "diffusion_model.blocks.0.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.0.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.0.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.0.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.1.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.1.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.1.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.1.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.10.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.10.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.10.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.10.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.11.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.11.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.11.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.11.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.12.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.12.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.12.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.12.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.13.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.13.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.13.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.13.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.14.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.14.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.14.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.14.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.15.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.15.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.15.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.15.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.16.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.16.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.16.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.16.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.17.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.17.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.17.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.17.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.18.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.18.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.18.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.18.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.19.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.19.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.19.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.19.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.2.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.2.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.2.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.2.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.20.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.20.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.20.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.20.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.21.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.21.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.21.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.21.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.22.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.22.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.22.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.22.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.23.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.23.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.23.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.23.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.24.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.24.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.24.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.24.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.25.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.25.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.25.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.25.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.26.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.26.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.26.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.26.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.27.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.27.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.27.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.27.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.28.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.28.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.28.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.28.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.29.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.29.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.29.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.29.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.3.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.3.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.3.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.3.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.30.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.30.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.30.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.30.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.31.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.31.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.31.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.31.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.32.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.32.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.32.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.32.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.33.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.33.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.33.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.33.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.34.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.34.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.34.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.34.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.35.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.35.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.35.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.35.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.36.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.36.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.36.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.36.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.37.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.37.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.37.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.37.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.38.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.38.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.38.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.38.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.39.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.39.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.39.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.39.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.4.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.4.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.4.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.4.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.40.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.40.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.40.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.40.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.41.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.41.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.41.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.41.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.42.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.42.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.42.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.42.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.43.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.43.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.43.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.43.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.44.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.44.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.44.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.44.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.45.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.45.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.45.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.45.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.46.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.46.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.46.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.46.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.47.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.47.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.47.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.47.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.48.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.48.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.48.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.48.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.49.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.49.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.49.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.49.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.5.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.5.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.5.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.5.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.6.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.6.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.6.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.6.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.7.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.7.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.7.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.7.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.8.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.8.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.8.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.8.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.blocks.9.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.blocks.9.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.blocks.9.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.blocks.9.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.token_refiner.blocks.0.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.token_refiner.blocks.0.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.token_refiner.blocks.0.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.token_refiner.blocks.0.mlp.fc2.weight": [
+      5376,
+      14336
+    ],
+    "diffusion_model.token_refiner.blocks.1.attn.out_proj.weight": [
+      5376,
+      7168
+    ],
+    "diffusion_model.token_refiner.blocks.1.attn.qkv_proj.weight": [
+      21504,
+      5376
+    ],
+    "diffusion_model.token_refiner.blocks.1.mlp.fc1.weight": [
+      28672,
+      5376
+    ],
+    "diffusion_model.token_refiner.blocks.1.mlp.fc2.weight": [
+      5376,
+      14336
+    ]
+  },
+  "status": "measured native patch keys",
+  "surfaces": [
+    "weights:diffusion_model.blocks.0.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.0.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.0.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.0.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.1.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.1.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.1.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.1.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.10.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.10.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.10.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.10.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.11.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.11.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.11.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.11.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.12.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.12.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.12.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.12.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.13.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.13.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.13.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.13.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.14.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.14.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.14.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.14.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.15.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.15.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.15.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.15.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.16.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.16.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.16.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.16.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.17.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.17.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.17.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.17.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.18.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.18.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.18.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.18.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.19.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.19.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.19.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.19.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.2.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.2.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.2.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.2.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.20.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.20.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.20.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.20.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.21.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.21.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.21.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.21.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.22.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.22.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.22.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.22.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.23.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.23.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.23.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.23.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.24.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.24.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.24.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.24.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.25.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.25.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.25.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.25.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.26.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.26.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.26.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.26.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.27.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.27.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.27.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.27.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.28.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.28.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.28.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.28.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.29.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.29.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.29.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.29.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.3.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.3.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.3.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.3.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.30.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.30.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.30.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.30.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.31.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.31.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.31.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.31.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.32.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.32.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.32.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.32.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.33.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.33.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.33.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.33.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.34.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.34.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.34.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.34.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.35.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.35.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.35.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.35.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.36.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.36.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.36.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.36.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.37.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.37.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.37.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.37.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.38.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.38.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.38.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.38.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.39.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.39.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.39.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.39.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.4.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.4.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.4.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.4.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.40.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.40.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.40.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.40.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.41.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.41.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.41.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.41.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.42.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.42.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.42.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.42.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.43.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.43.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.43.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.43.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.44.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.44.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.44.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.44.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.45.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.45.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.45.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.45.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.46.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.46.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.46.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.46.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.47.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.47.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.47.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.47.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.48.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.48.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.48.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.48.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.49.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.49.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.49.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.49.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.5.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.5.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.5.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.5.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.6.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.6.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.6.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.6.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.7.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.7.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.7.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.7.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.8.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.8.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.8.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.8.mlp.fc2.weight",
+    "weights:diffusion_model.blocks.9.attn.out_proj.weight",
+    "weights:diffusion_model.blocks.9.attn.qkv_proj.weight",
+    "weights:diffusion_model.blocks.9.mlp.fc1.weight",
+    "weights:diffusion_model.blocks.9.mlp.fc2.weight",
+    "weights:diffusion_model.token_refiner.blocks.0.attn.out_proj.weight",
+    "weights:diffusion_model.token_refiner.blocks.0.attn.qkv_proj.weight",
+    "weights:diffusion_model.token_refiner.blocks.0.mlp.fc1.weight",
+    "weights:diffusion_model.token_refiner.blocks.0.mlp.fc2.weight",
+    "weights:diffusion_model.token_refiner.blocks.1.attn.out_proj.weight",
+    "weights:diffusion_model.token_refiner.blocks.1.attn.qkv_proj.weight",
+    "weights:diffusion_model.token_refiner.blocks.1.mlp.fc1.weight",
+    "weights:diffusion_model.token_refiner.blocks.1.mlp.fc2.weight"
+  ],
+  "topology": {
+    "parameters": {
+      "adaln_curve_grid": null,
+      "attention_head_dim": 128,
+      "audio_latents_dim": 32,
+      "device": null,
+      "dtype": null,
+      "ffn_hidden_size": 14336,
+      "final_norm_eps": 1e-05,
+      "gate_compress": false,
+      "hidden_size": 5376,
+      "image_model": null,
+      "latents_dim": 24,
+      "norm_eps": 1e-05,
+      "num_attention_heads": 56,
+      "num_layers": 50,
+      "operations": null,
+      "patch_size": [
+        1,
+        2,
+        2
+      ],
+      "qk_norm_eps": 1e-05,
+      "rope_inv_freq_len": 16,
+      "sigma_shift_audio": 3.0,
+      "sigma_shift_video": 12.0,
+      "text_dim": 5120,
+      "time_embed_dim": 2688,
+      "time_embed_hidden_size": 5376,
+      "timestep_input_dim": 256,
+      "token_refiner_num_layers": 2
+    },
+    "source": "MiniMaxH3Model defaults in pinned engine"
+  }
+}

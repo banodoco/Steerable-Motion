@@ -1,0 +1,120 @@
+schema_version: 3
+id: steerable_motion
+name: Steerable Motion (MiniMax H3 audiovisual transformations)
+version: 0.1.0
+status: experimental
+domain: generation
+stability: experimental
+support: project
+visibility: visible
+pack_api: "2.3"
+permissions:
+- id: project_files
+  reason: Reads source media, references, masks, and writes attempt-local preparation and
+    result artifacts.
+- id: subprocess
+  reason: Uses ffprobe/ffmpeg and the VibeComfy executor for media preparation and generation.
+- id: accelerator
+  reason: H3 generation requires a CUDA-capable ComfyUI runtime.
+- id: network
+  reason: The transform process opens no sockets itself; it coordinates runpod.* and vibecomfy
+    child capabilities, which declare their own network_policy for the RunPod control plane
+    (api.runpod.io and related hosts) and the managed ComfyUI session. Model and custom-node
+    sources (huggingface.co, github.com) are declared for the managed worker, not fetched here.
+- id: external_services
+  reason: The transform may target a managed RunPod worker through the existing runtime contract.
+description: Prepare, compile, execute, compose, and verify flexible MiniMax H3 audiovisual
+  transformations from one bounded request contract.
+dependencies:
+  packs:
+  - vibecomfy
+  python_requirements:
+  - vibecomfy>=2.8.0,<2.9
+  - Pillow>=10
+  - jsonschema>=4
+  - referencing>=0.35
+  - PyYAML>=6
+default_addons:
+- nkd
+- ramp
+- dials
+- context_smashing
+keywords:
+- h3
+- minimax
+- video
+- audio
+- mask
+- continuation
+- inpaint
+- comfyui
+- runpod
+agent:
+  purpose: Use this pack for request-driven H3 video/audio continuation, editing, masking,
+    and reference-guided continuation.
+  do_not_use_for: Do not use this pack for editorial timeline cutting, generic raw ComfyUI
+    graph authoring, or final media publication.
+  normal_entrypoints:
+  - generate video --entry h3
+  required_context:
+  - docs/SKILL.md
+  - docs/reference.md
+  - docs/recipes/source-free.json
+documentation:
+  kind: skill
+  path: docs/SKILL.md
+resources:
+- kind: skill
+  path: docs/retake/SKILL.md
+- kind: skill
+  path: docs/retake/setup/SKILL.md
+- kind: skill
+  path: docs/retake/story/SKILL.md
+- kind: skill
+  path: docs/retake/previs/SKILL.md
+- kind: skill
+  path: docs/retake/shots/SKILL.md
+- kind: skill
+  path: docs/retake/materials/SKILL.md
+- kind: skill
+  path: docs/retake/voice/SKILL.md
+- kind: skill
+  path: docs/retake/takes/SKILL.md
+- kind: skill
+  path: docs/retake/finish/SKILL.md
+- kind: documentation
+  path: docs/retake/previs/playbook.md
+- kind: documentation
+  path: docs/retake/previs/staging.md
+- kind: documentation
+  path: docs/retake/shots/shot-types.md
+- kind: documentation
+  path: docs/reference.md
+- kind: documentation
+  path: docs/retake/checklist.md
+- kind: documentation
+  path: docs/pack-readme.md
+- kind: profile
+  path: workflows/profiles/native-v1.yaml
+- kind: profile
+  path: workflows/profiles/native-v2.yaml
+- kind: schema
+  path: schemas/request.v1.json
+- kind: schema
+  path: schemas/request.v2.json
+- kind: implementation
+  path: generation/__init__.py
+- kind: implementation
+  path: generation/errors.py
+- kind: implementation
+  path: generation/request.py
+- kind: implementation
+  path: generation/request_v2.py
+- kind: implementation
+  path: generation/compose.py
+- kind: implementation
+  path: generation/managed_assets.py
+- kind: implementation
+  path: h3/generation.py
+- kind: implementation
+  path: h3/timing.py

@@ -1,0 +1,55 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "regional-mask",
+    "purpose": "Edit a placed video.",
+    "holes": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "prompt",
+        "source": {
+          "set": "prompt"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "duration": 3.0,
+    "media": [
+      {
+        "asset": "bike.mp4",
+        "role": "timeline",
+        "modality": "video",
+        "at": {
+          "frame": 0
+        },
+        "range": [
+          0.0,
+          3.0
+        ],
+        "edit": [
+          {
+            "stream": "video",
+            "during": [
+              0.0,
+              3.0
+            ],
+            "mask": {
+              "asset": "frame-mask.png"
+            },
+            "action": "generate"
+          }
+        ]
+      }
+    ],
+    "settings": {
+      "steps": 8,
+      "seed": 42
+    }
+  }
+}

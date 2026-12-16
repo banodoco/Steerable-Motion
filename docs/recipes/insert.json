@@ -1,0 +1,90 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "insert",
+    "purpose": "Generate before and after a video clip kept at an interior timeline position.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "string",
+        "help": "Exact total duration in seconds as a fraction, for example \"141/24\" for 141 output frames at 24 fps.",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Describe the generated action and sound, consistent with the placed footage.",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "size",
+        "type": "array",
+        "help": "Output [width, height], each a multiple of 32.",
+        "source": {
+          "set": "size"
+        }
+      },
+      {
+        "name": "source",
+        "type": "string",
+        "help": "Asset-map key for the video with source audio.",
+        "source": {
+          "set": "source"
+        }
+      },
+      {
+        "name": "source_range",
+        "type": "array",
+        "help": "Bounded selected source range; native preserved context uses 39 + 51k frames.",
+        "source": {
+          "set": "source_range"
+        }
+      },
+      {
+        "name": "insert_frame",
+        "type": "integer",
+        "help": "Interior output frame, a positive multiple of 51; leave generated time on both sides.",
+        "source": {
+          "set": "insert_frame"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "output": {
+      "size": {
+        "$hole": "size"
+      }
+    },
+    "media": [
+      {
+        "id": "insert",
+        "asset": {
+          "$hole": "source"
+        },
+        "role": "timeline",
+        "modality": "video",
+        "at": {
+          "frame": {
+            "$hole": "insert_frame"
+          }
+        },
+        "range": {
+          "$hole": "source_range"
+        }
+      }
+    ],
+    "settings": {}
+  }
+}

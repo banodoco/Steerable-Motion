@@ -1,0 +1,72 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "edit-mouth-replacement-audio",
+    "purpose": "Source-backed edit input example.",
+    "holes": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Edit direction",
+        "source": {
+          "set": "prompt"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "duration": 3,
+    "settings": {},
+    "media": [
+      {
+        "id": "shot",
+        "asset": "speaker.mp4",
+        "role": "timeline",
+        "modality": "video",
+        "at": {
+          "frame": 0
+        },
+        "range": [
+          0,
+          3
+        ],
+        "edit": [
+          {
+            "stream": "video",
+            "during": [
+              1.0,
+              2.5
+            ],
+            "mask": {
+              "asset": "mouth-mask.png"
+            }
+          },
+          {
+            "stream": "audio",
+            "during": [
+              1.0,
+              2.5
+            ],
+            "guides": [
+              "line"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "line",
+        "asset": "line.wav",
+        "role": "reference",
+        "modality": "audio",
+        "range": [
+          0,
+          1.5
+        ]
+      }
+    ]
+  }
+}

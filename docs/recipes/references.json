@@ -1,0 +1,45 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "references",
+    "purpose": "Generate with reference media.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "number",
+        "help": "duration",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "prompt",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "references",
+        "type": "array",
+        "help": "references",
+        "source": {
+          "set": "references"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": {
+      "$hole": "references"
+    }
+  }
+}

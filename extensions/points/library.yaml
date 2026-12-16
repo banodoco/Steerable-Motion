@@ -1,0 +1,8 @@
+description: Data-only libraries of pinned pack assets, indexed by authored intent.
+version: 1
+min_supported: 1
+side: agent
+cardinality: many
+effects_allowed: [none]
+protocol: data
+schema: library.schema.json

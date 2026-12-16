@@ -1,0 +1,28 @@
+# Retained only for ordered v1 planner compatibility (Lead #7253564917).
+# Public single-pass v1 requests are retired. Plan 107 removes this profile
+# with the ordered path after adding v2 pass ordering.
+profile: steerable_motion.native.v1
+operations: [edit, continue, generate]
+source_free_generation:
+  adapter: h3/generation.py
+  reference_capacity: 9
+  reference_kind: still-image
+  output_cardinality: one
+  max_frames: 362
+  validation: cpu-structural
+  live_acceptance: pending
+fps: 24
+context_frames: 39
+reference_capacity: 2
+reference_binding: keyframe
+audio_mask_resolution: sample-interval
+video_mask_resolution: frame-raster
+runtime:
+  comfy_version: '==0.36.0'
+  torch: '==2.10.0+cu130'
+  comfy-kitchen: '==0.2.35'
+  comfy-aimdo: '==0.5.5'
+  cuda: '13.0'
+  sampler_default: res_multistep
+  steps_default: 8
+  resolution: 1024x576

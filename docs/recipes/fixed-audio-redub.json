@@ -1,0 +1,130 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "fixed-audio-redub",
+    "purpose": "Redub a masked mouth with supplied audio.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "number",
+        "help": "duration",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "prompt",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "source",
+        "type": "string",
+        "help": "source",
+        "source": {
+          "set": "source"
+        }
+      },
+      {
+        "name": "source_range",
+        "type": "array",
+        "help": "source range",
+        "source": {
+          "set": "source_range"
+        }
+      },
+      {
+        "name": "during",
+        "type": "array",
+        "help": "during",
+        "source": {
+          "set": "during"
+        }
+      },
+      {
+        "name": "mask",
+        "type": "string",
+        "help": "mask",
+        "source": {
+          "set": "mask"
+        }
+      },
+      {
+        "name": "voice",
+        "type": "string",
+        "help": "voice",
+        "source": {
+          "set": "voice"
+        }
+      },
+      {
+        "name": "voice_range",
+        "type": "array",
+        "help": "voice range",
+        "source": {
+          "set": "voice_range"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "asset": {
+          "$hole": "source"
+        },
+        "role": "timeline",
+        "modality": "video",
+        "at": {
+          "frame": 0
+        },
+        "range": {
+          "$hole": "source_range"
+        },
+        "edit": [
+          {
+            "stream": "video",
+            "during": {
+              "$hole": "during"
+            },
+            "mask": {
+              "asset": {
+                "$hole": "mask"
+              }
+            }
+          },
+          {
+            "stream": "audio",
+            "during": {
+              "$hole": "during"
+            },
+            "guides": [
+              "voice"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "voice",
+        "asset": {
+          "$hole": "voice"
+        },
+        "role": "reference",
+        "modality": "audio",
+        "range": {
+          "$hole": "voice_range"
+        }
+      }
+    ]
+  }
+}

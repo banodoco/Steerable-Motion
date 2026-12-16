@@ -1,0 +1,47 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "start-still-speaker",
+    "purpose": "Generate speech with a speaker reference.",
+    "holes": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "prompt",
+        "source": {
+          "set": "prompt"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": 6,
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "asset": "window-portrait.png",
+        "role": "timeline",
+        "modality": "image",
+        "at": {
+          "frame": 0
+        }
+      },
+      {
+        "asset": "speaker-sample.mp4",
+        "role": "reference",
+        "modality": "video",
+        "range": [
+          0,
+          3
+        ],
+        "audio": true
+      }
+    ],
+    "settings": {
+      "seed": 42
+    }
+  }
+}

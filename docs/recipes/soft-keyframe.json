@@ -1,0 +1,94 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "soft-keyframe",
+    "purpose": "Guide a generated shot with two soft image keyframes; neither image is an exact placement.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "number",
+        "help": "Total output duration in seconds at 24 fps.",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Describe the generated action and sound.",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "first_image",
+        "type": "string",
+        "help": "Asset-map key for the first guide image.",
+        "source": {
+          "set": "first_image"
+        }
+      },
+      {
+        "name": "first_frame",
+        "type": "integer",
+        "help": "Zero-based output frame for the first guide.",
+        "source": {
+          "set": "first_frame"
+        }
+      },
+      {
+        "name": "second_image",
+        "type": "string",
+        "help": "Asset-map key for the second guide image.",
+        "source": {
+          "set": "second_image"
+        }
+      },
+      {
+        "name": "second_frame",
+        "type": "integer",
+        "help": "Later zero-based output frame, strictly before the delivered frame count.",
+        "source": {
+          "set": "second_frame"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "id": "first",
+        "asset": {
+          "$hole": "first_image"
+        },
+        "role": "guide",
+        "modality": "image",
+        "at": {
+          "frame": {
+            "$hole": "first_frame"
+          }
+        }
+      },
+      {
+        "id": "second",
+        "asset": {
+          "$hole": "second_image"
+        },
+        "role": "guide",
+        "modality": "image",
+        "at": {
+          "frame": {
+            "$hole": "second_frame"
+          }
+        }
+      }
+    ]
+  }
+}

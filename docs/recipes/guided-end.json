@@ -1,0 +1,53 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "guided-end",
+    "purpose": "Generate a shot with a soft image guide at the last delivered frame, without promising an exact endpoint.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "number",
+        "help": "Total output duration in seconds at 24 fps.",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Describe the generated action and sound.",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "end_image",
+        "type": "string",
+        "help": "Asset-map key for the desired ending image.",
+        "source": {
+          "set": "end_image"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "id": "end",
+        "asset": {
+          "$hole": "end_image"
+        },
+        "role": "guide",
+        "modality": "image",
+        "at": -1
+      }
+    ]
+  }
+}
