@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://astrid.dev/schemas/h3-av/request.v1.json",
+  "title": "H3 audiovisual transformation request v1",
+  "description": "H3 source-backed edit/continue and single-pass source-free image-reference generation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operation", "content", "changes", "references", "overrides"],
+  "allOf": [{
+    "if": {"not": {"properties": {"operation": {"const": "continue"}}, "required": ["operation"]}},
+    "then": {"properties": {"output": {"not": {"required": ["lead_in"]}}}}
+  }, {
+    "if": {"properties": {"operation": {"const": "generate"}}, "required": ["operation"]},
+    "then": {
+      "required": ["output"],
+      "properties": {
+        "source": {"type": "null"},
+        "output": {"required": ["duration"], "properties": {"duration": {"minimum": 0.20833333333333334, "maximum": 15.083333333333334}}},
+        "changes": {"properties": {"video": {"maxItems": 0}, "audio": {"maxItems": 0}}},
+        "references": {"minItems": 1, "maxItems": 9, "items": {"properties": {"purpose": {"enum": ["appearance", "motion", "pose", "style"]}}}}
+      }
+    },
+    "else": {"required": ["source"], "properties": {"source": {"type": "object"}}}
+  }],
+  "properties": {
+    "version": {"const": 1},
+    "operation": {"enum": ["edit", "continue", "generate"]},
+    "source": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["asset"],
+      "properties": {
+        "asset": {"type": "string", "minLength": 1},
+        "range": {"$ref": "#/$defs/range"},
+        "fit": {"enum": ["fill", "fit"]}
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "duration": {"type": "number", "exclusiveMinimum": 0},
+        "lead_in": {"enum": ["drop", "keep"], "description": "continue only: what the take uses of the stored file (default drop)"}
+      }
+    },
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prompt"],
+      "properties": {"prompt": {"type": "string", "minLength": 1}}
+    },
+    "changes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["video", "audio"],
+      "properties": {
+        "video": {"type": "array", "items": {"$ref": "#/$defs/video_change"}},
+        "audio": {"type": "array", "items": {"$ref": "#/$defs/audio_change"}}
+      }
+    },
+    "references": {"type": "array", "items": {"$ref": "#/$defs/reference"}},
+    "overrides": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "steps": {"type": "integer", "minimum": 1, "maximum": 200},
+        "seed": {"type": "integer", "minimum": 0},
+        "sampler": {"type": "string"},
+        "guidance": {"type": "number", "minimum": 0},
+        "turbo_lora": {"enum": ["pika_flex_8step", "lightx2v_8step"]},
+        "scheduler": {"type": "string"},
+        "cfg": {"const": 1.0},
+        "video_shift": {"type": "number", "minimum": 0},
+        "audio_shift": {"type": "number", "minimum": 0}
+      }
+    }
+  },
+  "$defs": {
+    "range": {
+      "type": "array",
+      "prefixItems": [{"type": "number", "minimum": 0}, {"type": "number", "exclusiveMinimum": 0}],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset", "purpose"],
+      "properties": {
+        "asset": {"type": "string", "minLength": 1},
+        "purpose": {"enum": ["appearance", "motion", "pose", "keyframe", "audio", "style"]}
+      }
+    },
+    "area": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "full_frame": {"const": true},
+        "mask_asset": {"type": "string", "minLength": 1},
+        "subjects": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "rectangle": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}},
+        "polygon": {"type": "array", "minItems": 3, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}}
+      }
+    },
+    "video_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["during", "area", "action"],
+      "properties": {
+        "during": {"$ref": "#/$defs/range"},
+        "area": {"$ref": "#/$defs/area"},
+        "action": {"enum": ["generate", "preserve"]},
+        "mask_asset": {"type": "string"}
+      }
+    },
+    "audio_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["during", "action"],
+      "properties": {
+        "during": {"$ref": "#/$defs/range"},
+        "action": {"enum": ["generate", "preserve"]},
+        "dialogue": {"type": "string"},
+        "mask_asset": {"type": "string"},
+        "stem": {"enum": ["mix", "voice", "effects", "music"]}
+      }
+    }
+  }
+}

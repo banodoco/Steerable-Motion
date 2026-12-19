@@ -1,0 +1,64 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "exact-first-last",
+    "purpose": "Keep exact opening and closing images in a three-second shot, generating the intervening picture and all audio. The final image holds the delivered part of its H3 latent chunk (frames 69–71).",
+    "holes": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Describe the desired audiovisual shot.",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "first_image",
+        "type": "string",
+        "help": "Asset ID of the exact first image.",
+        "source": {
+          "set": "first_image"
+        }
+      },
+      {
+        "name": "last_image",
+        "type": "string",
+        "help": "Asset ID of the exact last image.",
+        "source": {
+          "set": "last_image"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": 3,
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "asset": {
+          "$hole": "first_image"
+        },
+        "role": "timeline",
+        "modality": "image",
+        "at": {
+          "frame": 0
+        },
+        "hold": "chunk"
+      },
+      {
+        "asset": {
+          "$hole": "last_image"
+        },
+        "role": "timeline",
+        "modality": "image",
+        "at": {
+          "frame": -1
+        },
+        "hold": "chunk"
+      }
+    ]
+  }
+}

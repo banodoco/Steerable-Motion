@@ -1,0 +1,45 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "exact-mid-shot-still",
+    "purpose": "Keep an exact mid-shot image at frame 37 of a three-second shot; its four-frame H3 chunk is held and audio is generated.",
+    "holes": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Describe the desired audiovisual shot.",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "keyframe_image",
+        "type": "string",
+        "help": "Asset ID of the exact middle image.",
+        "source": {
+          "set": "keyframe_image"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": 3,
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "asset": {
+          "$hole": "keyframe_image"
+        },
+        "role": "timeline",
+        "modality": "image",
+        "at": {
+          "frame": 37
+        },
+        "hold": "chunk"
+      }
+    ]
+  }
+}

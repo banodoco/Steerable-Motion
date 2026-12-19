@@ -1,0 +1,120 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "bridge",
+    "purpose": "Keep two video clips and generate only the gap between them.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "string",
+        "help": "Exact total duration in seconds as a fraction, for example \"141/24\" for 141 output frames at 24 fps.",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Describe the generated action and sound, consistent with the placed footage.",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "size",
+        "type": "array",
+        "help": "Output [width, height], each a multiple of 32.",
+        "source": {
+          "set": "size"
+        }
+      },
+      {
+        "name": "left",
+        "type": "string",
+        "help": "Asset-map key for the first video, with audio.",
+        "source": {
+          "set": "left"
+        }
+      },
+      {
+        "name": "left_range",
+        "type": "array",
+        "help": "Selected source range for the first clip. It must start at output frame zero and have at least 39 usable frames of context.",
+        "source": {
+          "set": "left_range"
+        }
+      },
+      {
+        "name": "right",
+        "type": "string",
+        "help": "Asset-map key for the second video, with audio.",
+        "source": {
+          "set": "right"
+        }
+      },
+      {
+        "name": "right_range",
+        "type": "array",
+        "help": "Selected source range for the second clip, with at least 39 usable frames of context.",
+        "source": {
+          "set": "right_range"
+        }
+      },
+      {
+        "name": "right_frame",
+        "type": "integer",
+        "help": "Output frame where the second clip starts; it must end at the output end and leave a nonempty gap. The sampled bridge uses a shared 39 + 51k frame context on each side and a valid 5 + 17k target length.",
+        "source": {
+          "set": "right_frame"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "output": {
+      "size": {
+        "$hole": "size"
+      }
+    },
+    "media": [
+      {
+        "id": "left",
+        "asset": {
+          "$hole": "left"
+        },
+        "role": "timeline",
+        "modality": "video",
+        "at": {
+          "frame": 0
+        },
+        "range": {
+          "$hole": "left_range"
+        }
+      },
+      {
+        "id": "right",
+        "asset": {
+          "$hole": "right"
+        },
+        "role": "timeline",
+        "modality": "video",
+        "at": {
+          "frame": {
+            "$hole": "right_frame"
+          }
+        },
+        "range": {
+          "$hole": "right_range"
+        }
+      }
+    ],
+    "settings": {}
+  }
+}

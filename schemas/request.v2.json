@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://astrid.dev/schemas/h3-av/request.v2.json",
+  "title": "H3 audiovisual media-list request v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "prompt", "media", "settings"],
+  "if": {"not": {"properties": {"media": {"allOf": [
+    {"contains": {"required": ["role"], "properties": {"role": {"const": "timeline"}}}, "minContains": 1, "maxContains": 1},
+    {"contains": {"required": ["role"], "properties": {"role": {"const": "timeline"}, "modality": {"const": "video"}}}}
+  ]}}}},
+  "then": {"properties": {"output": {"required": ["size"], "not": {"required": ["lead_in"]}}}},
+  "properties": {
+    "version": {"const": 2},
+    "prompt": {"oneOf": [
+      {"type": "string", "minLength": 1},
+      {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false,
+        "required": ["during", "text"], "properties": {
+          "during": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/time"}},
+          "text": {"type": "string", "minLength": 1}}}}
+    ]},
+    "duration": {"type": ["number", "string"], "exclusiveMinimum": 0},
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lead_in": {"enum": ["drop", "keep"]},
+        "size": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 32, "maximum": 16384, "multipleOf": 32}}
+      }
+    },
+    "settings": {"$ref": "#/$defs/settings"},
+    "media": {"type": "array", "items": {"$ref": "#/$defs/media"}}
+  },
+  "$defs": {
+    "asset": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"type": "string", "minLength": 1}, "asset": {"type": "string", "minLength": 1}, "modality": {"enum": ["image", "video", "audio"]}, "inspection": {"type": "object"}}}
+      ]
+    },
+    "time": {
+      "oneOf": [
+        {"type": "number"},
+        {"type": "string", "pattern": "^(?:end|[+-]?[0-9]+(?:/[0-9]+)?)$"},
+        {"type": "object", "additionalProperties": false, "minProperties": 1, "maxProperties": 1, "properties": {
+          "frame": {"oneOf": [{"type": "integer"}, {"type": "string", "pattern": "^(?:end|[+-]?[0-9]+(?:/[0-9]+)?)$"}]},
+          "frames": {"oneOf": [{"type": "integer"}, {"type": "string", "pattern": "^(?:end|[+-]?[0-9]+(?:/[0-9]+)?)$"}]},
+          "seconds": {"type": ["number", "string"]},
+          "sample": {"oneOf": [{"type": "integer"}, {"type": "string", "pattern": "^(?:end|[+-]?[0-9]+(?:/[0-9]+)?)$"}]},
+          "samples": {"oneOf": [{"type": "integer"}, {"type": "string", "pattern": "^(?:end|[+-]?[0-9]+(?:/[0-9]+)?)$"}]}
+        }}
+      ]
+    },
+    "at": {"$ref": "#/$defs/time"},
+    "mask": {
+      "if": {"type": "object", "required": ["canvas"]},
+      "then": {
+        "required": ["rectangle"],
+        "properties": {
+          "canvas": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1}}
+        }
+      }
+    },
+    "edit": {"type": "object", "additionalProperties": false, "required": ["stream"], "properties": {"stream": {"enum": ["video", "audio"]}, "during": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/time"}}, "mask": {"$ref": "#/$defs/mask"}, "guides": {}, "channels": {}, "action": {"enum": ["generate", "preserve"]}, "keep": {"type": "boolean"}, "strength": {"type": "number", "minimum": 0, "maximum": 1}, "seed": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}}},
+    "media": {"type": "object", "additionalProperties": false, "required": ["asset", "role"], "properties": {"id": {"type": "string", "minLength": 1}, "asset": {"$ref": "#/$defs/asset"}, "role": {"enum": ["timeline", "reference", "control", "guide"]}, "modality": {"enum": ["image", "video", "audio"]}, "at": {"$ref": "#/$defs/at"}, "range": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/time"}}, "edit": {"type": "array", "items": {"$ref": "#/$defs/edit"}}, "audio": {"type": "boolean"}, "hard": {"type": "boolean"}, "for": {"type": "string", "minLength": 1},
+        "hold": {"enum": ["chunk", "frame"]},
+        "strength": {"type": "number", "minimum": 0, "maximum": 10},
+        "phase": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0, "maximum": 1}},
+        "mask": {"$ref": "#/$defs/mask"},
+        "params": {"type": "object", "additionalProperties": false, "required": ["type"], "properties": {
+          "type": {"type": "string", "minLength": 1}, "source": {"$ref": "#/$defs/asset"}}}},
+      "if": {"properties": {"role": {"const": "reference"}}}, "else": {"not": {"required": ["for"]}},
+      "allOf": [{"if": {"properties": {"role": {"const": "control"}}},
+        "else": {"not": {"anyOf": [{"required": ["strength"]}, {"required": ["phase"]}, {"required": ["mask"]}, {"required": ["params"]}]}}},
+        {"if": {"required": ["hold"]},
+         "then": {"properties": {"role": {"const": "timeline"}, "modality": {"const": "image"}}}}]},
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "steps": {"type": "integer", "minimum": 1, "maximum": 200},
+        "sampler": {"type": "string"},
+        "scheduler": {"type": "string"},
+        "seed": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "cfg": {"const": 1.0},
+        "video_shift": {"type": "number", "minimum": 0},
+        "audio_shift": {"type": "number", "minimum": 0},
+        "guidance_scale": {"type": "number", "minimum": 0},
+        "guidance": {"type": "number", "minimum": 0},
+        "turbo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "lora": {"enum": ["pika_flex_8step", "lightx2v_8step"]},
+            "strength": {"type": "number", "minimum": 0}
+          }
+        },
+        "adapter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id"],
+          "properties": {
+            "id": {"type": "string", "minLength": 1},
+            "phase": {},
+            "strength": {"type": "number", "minimum": 0, "maximum": 2}
+          }
+        }
+      },
+      "allOf": [
+        {"not": {"required": ["guidance", "guidance_scale"]}},
+        {"not": {"properties": {"turbo": {"required": ["strength"]}}, "required": ["guidance", "turbo"]}},
+        {"not": {"properties": {"turbo": {"required": ["strength"]}}, "required": ["guidance_scale", "turbo"]}},
+        {"if": {"required": ["adapter"]}, "then": {"properties": {"model": {"const": "minimax_h3_ref2va_pruned_int8_convrot.safetensors"}}}},
+        {
+          "if": {
+            "properties": {"turbo": {"properties": {"enabled": {"const": false}}, "required": ["enabled"]}},
+            "required": ["turbo"]
+          },
+          "then": {"properties": {"model": {"const": "minimax_h3_ref2va_pruned_int8_convrot.safetensors"}}}
+        }
+      ]
+    }
+  }
+}

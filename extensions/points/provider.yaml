@@ -1,0 +1,8 @@
+description: Steerable Motion (H3) typed socket and capability contributions; metadata is admitted before code resolution.
+version: 1
+min_supported: 1
+side: agent
+cardinality: many
+effects_allowed: [none]
+protocol: data
+schema: provider.schema.json

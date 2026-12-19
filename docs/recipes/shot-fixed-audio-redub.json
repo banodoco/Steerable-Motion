@@ -1,0 +1,136 @@
+{
+  "template": {
+    "namespace": "h3",
+    "name": "shot-fixed-audio-redub",
+    "purpose": "Redub with the shot plan line and selected voice slice.",
+    "holes": [
+      {
+        "name": "duration",
+        "type": "number",
+        "help": "duration",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "prompt",
+        "source": {
+          "shot": "line"
+        }
+      },
+      {
+        "name": "source",
+        "type": "string",
+        "help": "source",
+        "source": {
+          "occurrence": "media"
+        }
+      },
+      {
+        "name": "source_range",
+        "type": "array",
+        "help": "source range",
+        "source": {
+          "occurrence": "range"
+        },
+        "units": "seconds",
+        "relative_to": "media"
+      },
+      {
+        "name": "during",
+        "type": "array",
+        "help": "during",
+        "source": {
+          "set": "during"
+        },
+        "units": "seconds",
+        "relative_to": "shot"
+      },
+      {
+        "name": "mask",
+        "type": "string",
+        "help": "mask",
+        "source": {
+          "set": "mask"
+        }
+      },
+      {
+        "name": "voice",
+        "type": "string",
+        "help": "voice",
+        "source": {
+          "shot": "inputs.voice.media"
+        }
+      },
+      {
+        "name": "voice_range",
+        "type": "array",
+        "help": "voice range",
+        "source": {
+          "shot": "inputs.voice.range"
+        },
+        "units": "seconds",
+        "relative_to": "media"
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "asset": {
+          "$hole": "source"
+        },
+        "role": "timeline",
+        "modality": "video",
+        "at": {
+          "frame": 0
+        },
+        "range": {
+          "$hole": "source_range"
+        },
+        "edit": [
+          {
+            "stream": "video",
+            "during": {
+              "$hole": "during"
+            },
+            "mask": {
+              "asset": {
+                "$hole": "mask"
+              }
+            }
+          },
+          {
+            "stream": "audio",
+            "during": {
+              "$hole": "during"
+            },
+            "guides": [
+              "voice"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "voice",
+        "asset": {
+          "$hole": "voice"
+        },
+        "role": "reference",
+        "modality": "audio",
+        "range": {
+          "$hole": "voice_range"
+        }
+      }
+    ]
+  }
+}
