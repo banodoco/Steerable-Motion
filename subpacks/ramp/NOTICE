@@ -1,0 +1,42 @@
+RAMP subpack — upstream attribution
+====================================
+
+The per-reference strength behavior reproduced by ramp_paths.py is ported from:
+
+    RAMP — Reference Attention Mass Partitioning
+    https://github.com/WASasquatch/ramp-comfyui
+    revision bdb2ecc7779f5d8cd84736ec48c122331fd02189
+    anchors.py  (packed layout, build_bias, merge_weights, attention paths, widened form)
+    nodes.py    (AnchorAttention wrapper state)
+
+    MIT License
+
+    Copyright (c) 2026 WASasquatch
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+ComfyUI supplies the packed H3 sequence layout this reproduction relies on:
+
+    ComfyUI
+    https://github.com/Comfy-Org/ComfyUI
+    revision 6bfaacc67c2103481e5f0c84d75257cd0581d86a
+    FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
+
+Only RAMP's per-reference strength behavior is reproduced. The Spark-Attn block
+path, the ComfyUI node registration and the patch/container integration are not.
