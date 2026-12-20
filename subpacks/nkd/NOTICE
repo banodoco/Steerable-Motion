@@ -1,0 +1,17 @@
+NKD Event Curve subpack — upstream attribution
+==============================================
+
+The Event Curve guide action in `media_curve.py` targets the pinned node from:
+
+    ComfyUI-NKD-Basic-Tools
+    https://github.com/Nekodificador/ComfyUI-NKD-Basic-Tools
+    revision c157722a2b484d80dee6b6d3f166c90d9ec197b8
+    classes NKDEventCurveAudio, NKDMiniMaxGuides
+
+    GPL-3.0
+
+This subpack ships no upstream node code. It authors an ordinary VibeComfy
+graph that references the pinned source above and is executed only by an
+admitted ComfyUI worker that already carries that exact revision. The action
+adds no H3 lever, socket lowering or model requirement; the settled WAV is an
+ordinary managed audio guide.

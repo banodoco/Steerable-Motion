@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/Nekodificador/ComfyUI-NKD-Basic-Tools.git",
+  "commit": "c157722a2b484d80dee6b6d3f166c90d9ec197b8",
+  "license": "GPL-3.0",
+  "license_url": "https://github.com/Nekodificador/ComfyUI-NKD-Basic-Tools/blob/c157722a2b484d80dee6b6d3f166c90d9ec197b8/LICENSE",
+  "object_info": {
+    "pack_slug": "ComfyUI-NKD-Basic-Tools",
+    "git_commit": "c157722a2b484d80dee6b6d3f166c90d9ec197b8",
+    "classes": [
+      "NKDEventCurveAudio",
+      "NKDMiniMaxGuides"
+    ]
+  }
+}
