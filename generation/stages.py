@@ -252,11 +252,15 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
         if not isinstance(binding, Mapping) or "tag" not in row:
             continue  # a compiled row without a bound input reports no tag binding
         tag_bindings.append({"tag": row["tag"], "occurrence": row["occurrence"],
+                             "input_id": declared.get("id", row["occurrence"]),
+                             "component": row["modality"],
                              "modality": row["modality"], "soundtrack": False,
                              "port": binding["port"], "for": declared.get("for")})
         if "soundtrack" in binding:
             soundtrack = binding["soundtrack"]
             tag_bindings.append({"tag": soundtrack["tag"], "occurrence": row["occurrence"],
+                                 "input_id": declared.get("id", row["occurrence"]),
+                                 "component": "soundtrack",
                                  "modality": "audio", "soundtrack": True,
                                  "port": soundtrack["port"], "for": declared.get("for")})
     # The captured continuation reference workflow has two image slots.
@@ -267,8 +271,19 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
         images = [row for row in job["conditioning"] if row["modality"] == "image"]
         for index, declared in enumerate((images[0], images[-1])):
             tag_bindings.append({"tag": f"<Picture {index + 1}>", "occurrence": declared["occurrence"],
+                                 "input_id": declared.get("id", declared["occurrence"]),
+                                 "component": "image",
                                  "modality": "image", "soundtrack": False,
                                  "port": f"ref_images.ref_image_{index}", "for": declared.get("for")})
+    # Provider-neutral occurrence view: join the authored input identity and
+    # component to the one verified port. Descriptive only; a label, index or
+    # media ID never identifies a placement. Kept alongside tag_bindings so the
+    # existing projection is extended, not rewritten.
+    occurrence_bindings = sorted(
+        ({"input_id": row["input_id"], "component": row["component"],
+          "occurrence": row["occurrence"], "port": row["port"], "slot": row["tag"],
+          "for": row["for"]} for row in tag_bindings),
+        key=lambda row: (row["input_id"], row["component"], row["port"]))
     from providers.contributions import selected_provider_metadata, snapshot_from_job
     snapshot = snapshot_from_job(job)
     requested_grants = []
@@ -293,6 +308,7 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
         "references": deepcopy(references),
         "prompt": compilation.get("workflow_inputs", {}).get("prompt", job["prompt"]),
         "tag_bindings": tag_bindings,
+        "occurrence_bindings": occurrence_bindings,
         "character_binding": {"status": "soft", "description": "Intended labels are reported from occurrence metadata; use prompt text, not routing."},
         "request_digest": preparation["intent_digest"],
         "job_digest": preparation["job_digest"],

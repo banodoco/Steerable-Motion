@@ -1,0 +1,165 @@
+{
+  "choices": [
+    "alternate.strength",
+    "imagecut.cutout",
+    "ramp.strength"
+  ],
+  "components": [
+    "image",
+    "video",
+    "audio",
+    "soundtrack"
+  ],
+  "default": 1,
+  "digests": {
+    "alternate.strength": "317a6e20c940",
+    "imagecut.cutout": "f55f4cd6c8ee",
+    "ramp.strength": "be158cd107a2"
+  },
+  "edit": {
+    "component": "image",
+    "expected_revision": "12ab34cd56ef",
+    "input_id": "street",
+    "operation": "reference.strength",
+    "provider": "ramp.strength",
+    "request_id": "edit-9",
+    "selection_revision": "a8a9c54ca79a",
+    "shot_occurrence": "shot-7",
+    "value": 0.65,
+    "version": 1
+  },
+  "entry": "h3",
+  "host": "steerable_motion",
+  "image_choices": [
+    "alternate.strength",
+    "imagecut.cutout",
+    "ramp.strength"
+  ],
+  "operation": "reference.strength",
+  "preview": {
+    "digest": "be158cd107a2",
+    "provider": "ramp.strength",
+    "request_digest": "9ac25264b500",
+    "revision": "f05953c71bc6",
+    "values": [
+      {
+        "component": "image",
+        "input_id": "street",
+        "port": "ref_images.ref_image_1",
+        "slot": "<Picture 2>",
+        "value": 0.65
+      }
+    ]
+  },
+  "receipt": {
+    "applied": true,
+    "digest": "be158cd107a2",
+    "provider": "ramp.strength",
+    "request_digest": "9ac25264b500",
+    "values": [
+      {
+        "component": "image",
+        "input_id": "street",
+        "port": "ref_images.ref_image_1",
+        "slot": "<Picture 2>",
+        "value": 0.65
+      }
+    ]
+  },
+  "resolved_references": [
+    {
+      "component": "image",
+      "input_id": "actor",
+      "occurrence": "occ-actor",
+      "port": "ref_images.ref_image_0",
+      "slot": "<Picture 1>"
+    },
+    {
+      "component": "image",
+      "input_id": "street",
+      "occurrence": "occ-street",
+      "port": "ref_images.ref_image_1",
+      "slot": "<Picture 2>"
+    },
+    {
+      "component": "video",
+      "input_id": "motion",
+      "occurrence": "occ-motion",
+      "port": "ref_videos.ref_video_0",
+      "slot": "<Video 1>"
+    },
+    {
+      "component": "soundtrack",
+      "input_id": "motion",
+      "occurrence": "occ-motion",
+      "port": "ref_video_audios.ref_video_audio_0",
+      "slot": "<Audio 1>"
+    },
+    {
+      "component": "audio",
+      "input_id": "voice",
+      "occurrence": "occ-voice",
+      "port": "ref_audios.ref_audio_0",
+      "slot": "<Audio 2>"
+    }
+  ],
+  "revision": "12ab34cd56ef",
+  "saved": {
+    "binding": {
+      "digest": "be158cd107a2",
+      "operation": "reference.strength",
+      "provider": "ramp.strength",
+      "version": 1
+    },
+    "revision": "f05953c71bc6",
+    "values": [
+      {
+        "component": "image",
+        "input_id": "street",
+        "value": 0.65
+      }
+    ]
+  },
+  "schema": {
+    "maximum": 1,
+    "minimum": 0,
+    "type": "number"
+  },
+  "selection_revision": "a8a9c54ca79a",
+  "shot": {
+    "inputs": [
+      {
+        "component": "image",
+        "input_id": "actor",
+        "value": 1
+      },
+      {
+        "component": "image",
+        "input_id": "street",
+        "value": 0.65
+      },
+      {
+        "component": "video",
+        "input_id": "motion",
+        "value": 0.3
+      },
+      {
+        "component": "soundtrack",
+        "input_id": "motion",
+        "value": 0.45
+      },
+      {
+        "component": "audio",
+        "input_id": "voice",
+        "value": 0.5
+      }
+    ],
+    "shot_occurrence": "shot-7"
+  },
+  "soundtrack_choices": [
+    "alternate.strength",
+    "ramp.strength"
+  ],
+  "stale_revision": "00ffeeddccbb",
+  "version": 1
+}

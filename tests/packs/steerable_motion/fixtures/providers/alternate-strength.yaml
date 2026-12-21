@@ -1,0 +1,57 @@
+# SM-2 same-intent strength fixture: provider pack `alternate`.
+#
+# A competing implementation of the same operation. It declares the identical
+# value schema and components under a distinct qualified kind, which is the only
+# thing that establishes equivalence with `ramp.strength`.
+id: alternate.pack
+api: 1
+sockets: []
+nodes: []
+ports: {}
+parameters_schema:
+  type: object
+  additionalProperties: false
+  properties: {}
+clocks: {}
+footprint:
+  writes: []
+  requirements: []
+  refuses: []
+  cost: 0
+  node_classes: []
+dependencies: []
+capabilities:
+  alternate.strength:
+    family: Context
+    shared_fields: {}
+    params: {}
+    limits: {}
+    conflicts: []
+    node_requirements: []
+    status: compiles
+    source_kind: astrid_rule
+    source_ref: Plan 140 SM-2 same-intent strength fixture (alternate)
+    footprint:
+      writes: []
+      requirements: []
+      refuses: []
+      cost: 0
+occurrences:
+  - operation: reference.strength
+    version: 1
+    kind: alternate.strength
+    caption: Reference strength
+    components: [image, video, audio, soundtrack]
+    schema:
+      type: number
+      minimum: 0
+      maximum: 1
+    default: 1
+actions: []
+intent:
+  line: Steer each reference's influence
+  choose_when: A shot needs per-reference influence from a different implementation.
+  gives_up: This fixture makes no live quality claim.
+templates: [reference-strength]
+skill_section: docs/provider-example.md#occurrence-contract
+lowerings: []

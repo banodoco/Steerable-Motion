@@ -771,6 +771,12 @@
       "items": {
         "$ref": "#/$defs/mask_claim"
       }
+    },
+    "occurrences": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/occurrence"
+      }
     }
   },
   "required": [
@@ -1063,6 +1069,57 @@
         "during",
         "strength"
       ]
+    },
+    "occurrence": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One provider-neutral occurrence operation. A client addresses a shot occurrence and component; the provider supplies only the value contract. The operation and version, not the provider name or a translated intent label, establish equivalence.",
+      "required": [
+        "operation",
+        "version",
+        "kind",
+        "components",
+        "schema"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*\\.[a-z][a-z0-9_-]*$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*\\.[a-z][a-z0-9_-]*$",
+          "description": "The qualified capability kind this provider contributes for the operation."
+        },
+        "components": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "image",
+              "video",
+              "audio",
+              "soundtrack"
+            ]
+          }
+        },
+        "schema": {
+          "type": "object",
+          "description": "Per-reference JSON Schema for the value. References must stay inside the manifest."
+        },
+        "default": {
+          "description": "Neutral value for an unset occurrence; must validate against schema."
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   }
 }

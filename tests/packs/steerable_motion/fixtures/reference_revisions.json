@@ -1,0 +1,24 @@
+{
+  "components": [
+    "image",
+    "video",
+    "audio",
+    "soundtrack"
+  ],
+  "operation": "reference.strength",
+  "providers": {
+    "alternate.strength": "317a6e20c940",
+    "imagecut.cutout": "f55f4cd6c8ee",
+    "ramp.strength": "be158cd107a2"
+  },
+  "revision": "12ab34cd56ef",
+  "selection_revision": "a8a9c54ca79a",
+  "stale_revision": "00ffeeddccbb",
+  "values": {
+    "audio": 0.5,
+    "image": 0.65,
+    "soundtrack": 0.45,
+    "video": 0.3
+  },
+  "version": 1
+}

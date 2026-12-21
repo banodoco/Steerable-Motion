@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping, Sequence
 import jsonschema
 from referencing import Registry
 from referencing.exceptions import NoSuchResource, Unresolvable
+from providers.reference_contract import operation_index, validate_provider_occurrences
 
 API_VERSION = 1
 SOCKETS = ('actions', 'conditioning', 'model', 'guider', 'sampler_wrap', 'loop', 'media')
@@ -348,6 +349,7 @@ def assemble_snapshot(
         except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
             location = '.'.join(str(part) for part in exc.path)
             raise ValueError(f'{p.id}: invalid H3 contribution at {location}: {exc.message}') from None
+        validate_provider_occurrences(p.id, thaw(p.fields))
         sockets = p.fields.get('sockets', ())
         if len(set(sockets)) != len(sockets) or any(s not in SOCKETS for s in sockets):
             raise ValueError(f'{p.id}: invalid sockets')
@@ -496,9 +498,12 @@ def assemble_snapshot(
                 validator.validate(thaw(library['fields']))
             except jsonschema.ValidationError as exc:
                 raise ValueError(f"{library['id']}: invalid library metadata: {exc.message}") from None
-    document = freeze({'api': API_VERSION, 'capabilities': rows,
+    providers_document = [{'id': p.id, 'api': p.api, 'provenance': p.provenance, 'fields': p.fields}
+                          for p in sorted(inventory.values(), key=lambda p: p.id)]
+    operations = operation_index({'providers': providers_document, 'capabilities': rows})
+    document = freeze({'api': API_VERSION, 'capabilities': rows, 'operations': operations,
         **({'libraries': sorted(libraries, key=lambda row: row['id'])} if libraries else {}),
-        'providers': [{'id': p.id, 'api': p.api, 'provenance': p.provenance, 'fields': p.fields} for p in sorted(inventory.values(), key=lambda p: p.id)],
+        'providers': providers_document,
         'selected': sorted(requested), 'used_kinds': sorted(set(used_kinds)),
         'job_facts': facts, 'requirement_conditions': sorted(set(requirement_conditions)),
         'requirements': sorted(requirements), 'node_requirements': sorted(nodes, key=lambda r: json.dumps(r, sort_keys=True)),
