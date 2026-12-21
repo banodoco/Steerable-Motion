@@ -1,0 +1,57 @@
+# SM-2 distinct image-only fixture: provider pack `imagecut`.
+#
+# A different pack adds an image-only control for the same operation. It proves
+# the contract is provider-neutral: no provider-specific H3 or App edit is
+# needed, and discovery excludes it for components it does not address.
+id: imagecut.pack
+api: 1
+sockets: []
+nodes: []
+ports: {}
+parameters_schema:
+  type: object
+  additionalProperties: false
+  properties: {}
+clocks: {}
+footprint:
+  writes: []
+  requirements: []
+  refuses: []
+  cost: 0
+  node_classes: []
+dependencies: []
+capabilities:
+  imagecut.cutout:
+    family: Context
+    shared_fields: {}
+    params: {}
+    limits: {}
+    conflicts: []
+    node_requirements: []
+    status: compiles
+    source_kind: astrid_rule
+    source_ref: Plan 140 SM-2 distinct image-only fixture
+    footprint:
+      writes: []
+      requirements: []
+      refuses: []
+      cost: 0
+occurrences:
+  - operation: reference.strength
+    version: 1
+    kind: imagecut.cutout
+    caption: Image reference strength
+    components: [image]
+    schema:
+      type: number
+      minimum: 0
+      maximum: 1
+    default: 1
+actions: []
+intent:
+  line: Steer each reference's influence
+  choose_when: Only an image reference needs influence.
+  gives_up: This fixture makes no live quality claim.
+templates: [reference-strength]
+skill_section: docs/provider-example.md#occurrence-contract
+lowerings: []

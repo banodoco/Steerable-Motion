@@ -66,3 +66,48 @@ Validate a candidate manifest against
 `extensions/points/provider.schema.json` before relying on admission. The
 parity test in `tests/test_h3_pack_parity.py` keeps this example valid against
 the published schema.
+
+## The occurrence contract
+
+A provider may also advertise one *occurrence operation*: a control the creator
+attaches to a shot occurrence. Steerable Motion publishes exactly one today,
+`reference.strength@1`, and the host never imports provider code to find it.
+Admission reads the declaration, checks the value schema against every other
+provider of the same operation, and records the component set each provider
+addresses:
+
+```yaml
+occurrences:
+  - operation: reference.strength
+    version: 1
+    kind: example.strength
+    caption: Reference strength
+    components: [image, video, audio, soundtrack]
+    schema:
+      type: number
+      minimum: 0
+      maximum: 1
+    default: 1
+```
+
+Providers of one operation must declare the identical value schema; a
+disagreement is refused at admission rather than resolved per client. A provider
+that addresses only some components is still admitted and is offered only for
+the components it names, so a pack can add an image-only control without a host
+change.
+
+Validate a declaration with
+`providers.reference_contract.validate_occurrence_declaration`, or from the
+command line:
+
+```console
+python -m providers.reference_contract ramp-strength.yaml
+```
+
+The validator is the single place that decides whether a declaration is well
+formed, owned by its pack and safely local, and it refuses any schema that would
+make validation retrieve an external document. The worked edit loop - discovery,
+saved choice, preview and receipt - is published at
+`docs/examples/reference-strength.json`, and the frozen discovery and
+expected-revision fixtures live under
+`tests/packs/steerable_motion/fixtures/`.

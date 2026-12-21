@@ -1,0 +1,57 @@
+# SM-2 same-intent strength fixture: provider pack `ramp`.
+#
+# Advertises the one host operation `reference.strength@1` under the qualified
+# kind `ramp.strength`, addressing every component. The manifest is admitted as
+# metadata only; no provider code is imported to discover it.
+id: ramp.pack
+api: 1
+sockets: []
+nodes: []
+ports: {}
+parameters_schema:
+  type: object
+  additionalProperties: false
+  properties: {}
+clocks: {}
+footprint:
+  writes: []
+  requirements: []
+  refuses: []
+  cost: 0
+  node_classes: []
+dependencies: []
+capabilities:
+  ramp.strength:
+    family: Context
+    shared_fields: {}
+    params: {}
+    limits: {}
+    conflicts: []
+    node_requirements: []
+    status: compiles
+    source_kind: astrid_rule
+    source_ref: Plan 140 SM-2 same-intent strength fixture (RAMP)
+    footprint:
+      writes: []
+      requirements: []
+      refuses: []
+      cost: 0
+occurrences:
+  - operation: reference.strength
+    version: 1
+    kind: ramp.strength
+    caption: Reference strength
+    components: [image, video, audio, soundtrack]
+    schema:
+      type: number
+      minimum: 0
+      maximum: 1
+    default: 1
+actions: []
+intent:
+  line: Steer each reference's influence
+  choose_when: A shot needs per-reference influence.
+  gives_up: This fixture makes no live quality claim.
+templates: [reference-strength]
+skill_section: docs/provider-example.md#occurrence-contract
+lowerings: []
