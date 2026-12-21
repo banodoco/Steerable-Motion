@@ -1,0 +1,245 @@
+{
+  "schema_version": 3,
+  "pack_api": "2.3",
+  "id": "nkd",
+  "name": "NKD Event Curve steering",
+  "version": "0.1.0",
+  "status": "experimental",
+  "visibility": "visible",
+  "domain": "generation",
+  "stability": "experimental",
+  "support": "project",
+  "description": "Independent NKD companion: prepare managed Event Curve audio guides using the pinned node.",
+  "keywords": [
+    "h3",
+    "nkd",
+    "steering",
+    "audio",
+    "comfyui"
+  ],
+  "permissions": [
+    {
+      "id": "subprocess",
+      "reason": "Use local FFmpeg to bound video input and convert the settled lossless audio result to PCM WAV."
+    }
+  ],
+  "dependencies": {
+    "packs": [
+      "steerable_motion",
+      "vibecomfy"
+    ],
+    "python_requirements": [
+      "vibecomfy"
+    ]
+  },
+  "agent": {
+    "purpose": "Produce an ordinary audio guide with the pinned NKD Event Curve node.",
+    "do_not_use_for": "Installing unapproved nodes, lowering H3 levers, or promising exact dialogue timing.",
+    "normal_entrypoints": [
+      "nkd.media_curve"
+    ]
+  },
+  "documentation": {
+    "kind": "skill",
+    "path": "docs/SKILL.md"
+  },
+  "resources": [
+    {
+      "kind": "documentation",
+      "path": "docs/templates/nkd-availability.md"
+    },
+    {
+      "kind": "profile",
+      "path": "node-source.json"
+    },
+    {
+      "kind": "implementation",
+      "path": "media_curve.py"
+    },
+    {
+      "kind": "extension",
+      "path": "extensions/steerable_motion.provider/nkd.yaml"
+    }
+  ],
+  "actions": {
+    "media_curve": {
+      "name": "NKD Event Curve Audio",
+      "version": "0.1.0",
+      "description": "Create a managed 32 kHz WAV timing guide from a points document, audio envelope, or video motion.",
+      "invocation": {
+        "kind": "command",
+        "command": {
+          "argv": [
+            "{python_exec}",
+            "-m",
+            "astrid.packs.nkd.media_curve",
+            "--mode",
+            "{mode}",
+            "--length",
+            "{length}",
+            "--out",
+            "{out}"
+          ],
+          "input_args": [
+            {
+              "input": "fps",
+              "flag": "--fps",
+              "optional": true
+            },
+            {
+              "input": "offset",
+              "flag": "--offset",
+              "optional": true
+            },
+            {
+              "input": "strength",
+              "flag": "--strength",
+              "optional": true
+            },
+            {
+              "input": "points",
+              "flag": "--points",
+              "optional": true
+            },
+            {
+              "input": "from_audio",
+              "flag": "--from-audio",
+              "optional": true
+            },
+            {
+              "input": "from_video",
+              "flag": "--from-video",
+              "optional": true
+            },
+            {
+              "input": "comfy_url",
+              "flag": "--comfy-url",
+              "optional": true
+            }
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "name": "mode",
+          "type": "string",
+          "required": true,
+          "description": "One of P, F, M, B, U, W."
+        },
+        {
+          "name": "length",
+          "type": "number",
+          "required": true,
+          "description": "Length in seconds, exactly on the requested frame grid."
+        },
+        {
+          "name": "fps",
+          "type": "number",
+          "required": false,
+          "default": 24,
+          "description": "Frames per second."
+        },
+        {
+          "name": "offset",
+          "type": "number",
+          "required": false,
+          "default": 0,
+          "description": "Node curve offset in cycles; the upstream node ignores it for custom/source curves."
+        },
+        {
+          "name": "strength",
+          "type": "number",
+          "required": false,
+          "default": 0.5,
+          "description": "Guide strength."
+        },
+        {
+          "name": "points",
+          "type": "file",
+          "required": false,
+          "artifact_type": "application/json",
+          "description": "JSON normalized curve points; exactly one source input."
+        },
+        {
+          "name": "from_audio",
+          "type": "file",
+          "required": false,
+          "artifact_type": "audio",
+          "description": "Managed audio whose loudness supplies the curve."
+        },
+        {
+          "name": "from_video",
+          "type": "file",
+          "required": false,
+          "artifact_type": "video",
+          "description": "Managed video whose motion supplies the curve."
+        },
+        {
+          "name": "comfy_url",
+          "type": "string",
+          "required": false,
+          "description": "Optional existing admitted loopback ComfyUI CPU endpoint."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "audio",
+          "type": "file",
+          "path_template": "{out}/curve.wav",
+          "artifact_type": "audio",
+          "description": "Ordinary managed audio guide."
+        },
+        {
+          "name": "provenance",
+          "type": "file",
+          "path_template": "{out}/curve.provenance.json",
+          "artifact_type": "application/json",
+          "description": "Curve inputs, source digests and pinned node identity."
+        }
+      ],
+      "resources": [
+        {
+          "kind": "implementation",
+          "path": "media_curve.py"
+        },
+        {
+          "kind": "profile",
+          "path": "node-source.json"
+        },
+        {
+          "kind": "documentation",
+          "path": "docs/SKILL.md"
+        }
+      ],
+      "graph": {
+        "depends_on": [
+          "vibecomfy.run"
+        ],
+        "provides": [
+          "audio",
+          "provenance"
+        ]
+      },
+      "cache": {
+        "mode": "none"
+      },
+      "isolation": {
+        "mode": "subprocess",
+        "network": false,
+        "binaries": [
+          "ffmpeg"
+        ],
+        "requirements": [
+          "vibecomfy"
+        ]
+      },
+      "metadata": {
+        "authority": "runtime",
+        "runtime_entrypoint": "main",
+        "runtime_file": "media_curve.py",
+        "runtime_module": "astrid.packs.nkd.media_curve",
+        "output_result_manifest": true
+      }
+    }
+  }
+}

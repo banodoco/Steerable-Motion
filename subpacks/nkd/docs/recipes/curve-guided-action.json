@@ -1,0 +1,65 @@
+{
+  "template": {
+    "namespace": "nkd",
+    "name": "curve-guided-action",
+    "purpose": "Bias the rhythm of a generated action with a managed Event Curve WAV. Requires the admitted nkd.media_curve action and its pinned NKDEventCurveAudio CPU node to prepare the WAV; no automatic installation. The H3 job uses ordinary audio guidance, not the NKD node.",
+    "holes": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "help": "Describe the action and what should be heard; the cue is not the final soundtrack.",
+        "source": {
+          "set": "prompt"
+        }
+      },
+      {
+        "name": "duration",
+        "type": "number",
+        "help": "Output seconds, matching the curve WAV duration on the 24 fps grid.",
+        "source": {
+          "set": "duration"
+        }
+      },
+      {
+        "name": "cue",
+        "type": "string",
+        "help": "Managed WAV returned by nkd.media_curve; add it as a layout guide at frame 0, not a voice reference or exact audio placement.",
+        "source": {
+          "shot": "inputs[use=layout,at=0].media"
+        }
+      }
+    ]
+  },
+  "request": {
+    "version": 2,
+    "duration": {
+      "$hole": "duration"
+    },
+    "prompt": {
+      "$hole": "prompt"
+    },
+    "media": [
+      {
+        "id": "cue",
+        "asset": {
+          "$hole": "cue"
+        },
+        "role": "guide",
+        "modality": "audio",
+        "at": {
+          "frame": 0
+        },
+        "phase": [
+          0,
+          0.2
+        ]
+      }
+    ],
+    "settings": {
+      "steps": 5,
+      "sampler": "res_multistep",
+      "scheduler": "simple",
+      "video_shift": 12
+    }
+  }
+}

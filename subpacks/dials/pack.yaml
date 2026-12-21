@@ -1,0 +1,56 @@
+{
+  "schema_version": 3,
+  "pack_api": "2.3",
+  "id": "dials",
+  "name": "Dials",
+  "version": "0.1.0",
+  "status": "experimental",
+  "visibility": "visible",
+  "domain": "generation",
+  "stability": "experimental",
+  "support": "project",
+  "description": "Optional beta Dials steering provider for MiniMax H3; typed library binding contract only until the pinned nodes are provisioned.",
+  "keywords": [
+    "h3",
+    "steering",
+    "dials",
+    "comfyui"
+  ],
+  "permissions": [],
+  "dependencies": {
+    "packs": [
+      "steerable_motion"
+    ]
+  },
+  "agent": {
+    "purpose": "Discover the pinned standalone Dials provider, typed library selection and qualification boundary.",
+    "do_not_use_for": "Executing Dials before worker source admission; direct model-folder filenames, metadata writes or serving Dials HTTP routes.",
+    "normal_entrypoints": []
+  },
+  "documentation": {
+    "kind": "skill",
+    "path": "docs/SKILL.md"
+  },
+  "resources": [
+    {
+      "kind": "profile",
+      "path": "node-source.json"
+    },
+    {
+      "kind": "profile",
+      "path": "source-contract.json"
+    },
+    {
+      "kind": "documentation",
+      "path": "docs/templates/steer-a-shot-with-a-dial.md"
+    },
+    {
+      "kind": "implementation",
+      "path": "comfy_nodes/__init__.py"
+    },
+    {
+      "kind": "extension",
+      "path": "extensions/steerable_motion.provider/rack.yaml"
+    }
+  ]
+}

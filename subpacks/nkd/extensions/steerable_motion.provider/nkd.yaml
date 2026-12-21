@@ -1,0 +1,31 @@
+id: nkd.event_curve
+api: 1
+sockets: []
+nodes:
+- repository: https://github.com/Nekodificador/ComfyUI-NKD-Basic-Tools.git
+  commit: c157722a2b484d80dee6b6d3f166c90d9ec197b8
+  classes:
+  - NKDEventCurveAudio
+  - NKDMiniMaxGuides
+ports: {}
+parameters_schema:
+  type: object
+  additionalProperties: false
+clocks: {}
+footprint:
+  writes: []
+  requirements: []
+  refuses: []
+  cost: 0
+dependencies: []
+capabilities: {}
+actions:
+- nkd.media_curve
+intent:
+  line: Prepare an ordinary Event Curve timing audio guide.
+  choose_when: Draw timing points or derive a cue from managed audio or video.
+  gives_up: No new lever, node installation, exact timing guarantee or automatic H3 graph dependency.
+templates:
+- nkd:curve-guided-action
+- docs/templates/nkd-availability.md
+skill_section: docs/SKILL.md#availability
