@@ -1,0 +1,33 @@
+{
+  "repository": "https://github.com/matlowai/ComfyUI-Dials.git",
+  "commit": "a0a8a8f6ebe3f2b78904a6a106501f1bfdcb3a0c",
+  "license": "AGPL-3.0",
+  "license_url": "https://github.com/matlowai/ComfyUI-Dials/blob/a0a8a8f6ebe3f2b78904a6a106501f1bfdcb3a0c/LICENSE",
+  "object_info": {
+    "pack_slug": "ComfyUI-Dials",
+    "git_commit": "a0a8a8f6ebe3f2b78904a6a106501f1bfdcb3a0c",
+    "classes": [
+      "MAIDialRack",
+      "MAIDialMake",
+      "MAIDialMakeFromPictures",
+      "MAIDialMakeFromVideos"
+    ]
+  },
+  "loader_source": {
+    "repository": "https://github.com/banodoco/poms_packs.git",
+    "commit": "02b4e01a49f265da765d62a9c9d5459f64387893",
+    "subpath": "dials/comfy_nodes",
+    "entry": "__init__.py",
+    "git_blob": "c156d06cc53c0df3d3cc93c1483dc21baa007eab",
+    "class": "AstridDialsLoadAdmittedDial",
+    "input": {
+      "name": "file",
+      "type": "STRING"
+    },
+    "output": {
+      "name": "dial",
+      "type": "DIAL"
+    },
+    "status": "source_only_unprovisioned"
+  }
+}
