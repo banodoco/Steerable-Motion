@@ -340,12 +340,9 @@ def blend(conditioning_a, conditioning_b, context_mix=0.5, reference_latent_mix=
     metadata = dict(ma)
     for key in _DROPPED_KEYS:
         metadata.pop(key, None)
-    pooled = None
-    if ma.get("pooled_output") is not None and mb.get("pooled_output") is not None:
-        pooled = lerp(ma["pooled_output"], fit_axis1(mb["pooled_output"], length_a), context_mix)
     metadata.pop("pooled_output", None)
-    if pooled is not None:
-        metadata["pooled_output"] = pooled
+    if ma.get("pooled_output") is not None and mb.get("pooled_output") is not None:
+        metadata["pooled_output"] = lerp(ma["pooled_output"], mb["pooled_output"], context_mix)
 
     tags = [_tags_for(ma, a, length_a), _tags_for(mb, b, length_a)]
     metadata["minimax_token_tags"] = tags[0]

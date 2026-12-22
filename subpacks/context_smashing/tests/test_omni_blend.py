@@ -25,6 +25,15 @@ from omni_blend import (
     require_independent_handles,
     temporal_curve_weights,
 )
+from omni_pair import (
+    PairError,
+    encoder_outputs,
+    pair_outputs,
+    placement_index,
+    reduce_pair,
+    reduction_plan,
+    resolve_placement,
+)
 
 
 def condition(context, video, length=4, dtype="float32"):
@@ -119,6 +128,41 @@ def test_cpu_observation_reproduces():
     mixed, _ = blend(with_context([0, 2, 4], 0.0), with_context([4, 6], 4.0), 0.25, 0.75)
     assert axis(mixed[0][0], 1) == [1.0, 3.0, 3.0]
     assert all(value == pytest.approx(3.0) for value in values(ref_latent(mixed)))
+
+
+def pooled(conditioning):
+    return conditioning[0][1]["pooled_output"]
+
+
+def test_pooled_output_interpolates_directly_with_unequal_tokens():
+    """Upstream interpolates pooled outputs directly (``reference_blend.py:57-65``).
+
+    A's and B's context token counts differ while their pooled outputs share a
+    width, so the pooled feature axis is mixed as-is: it is never resized to A's
+    token count. Endpoints select A or B; the midpoint is the elementwise mean.
+    """
+    a, b = condition(2.0, 10.0, 4), condition(6.0, 30.0, 7)
+    a[0][1]["pooled_output"] = Tensor((1, 5), [0.0, 1.0, 2.0, 3.0, 4.0])
+    b[0][1]["pooled_output"] = Tensor((1, 5), [4.0, 6.0, 8.0, 10.0, 12.0])
+    assert a[0][0].shape[1] != b[0][0].shape[1]
+    for context_mix, expected in ((0.0, [0.0, 1.0, 2.0, 3.0, 4.0]),
+                                  (0.5, [2.0, 3.5, 5.0, 6.5, 8.0]),
+                                  (1.0, [4.0, 6.0, 8.0, 10.0, 12.0])):
+        mixed, _ = blend(a, b, context_mix, 0.5)
+        assert pooled(mixed).shape == (1, 5)
+        assert values(pooled(mixed)) == pytest.approx(expected)
+
+
+def test_pooled_output_requires_both_inputs():
+    """Upstream drops ``pooled_output`` unless both inputs carry it."""
+    a, b = condition(2.0, 10.0), condition(6.0, 30.0)
+    a[0][1]["pooled_output"] = Tensor((1, 5), [1.0] * 5)
+    mixed, _ = blend(a, b, 0.5, 0.5)
+    assert "pooled_output" not in mixed[0][1]
+    a, b = condition(2.0, 10.0), condition(6.0, 30.0)
+    b[0][1]["pooled_output"] = Tensor((1, 5), [1.0] * 5)
+    mixed, _ = blend(a, b, 0.5, 0.5)
+    assert "pooled_output" not in mixed[0][1]
 
 
 # --------------------------------------------------------------------------- curves
@@ -242,3 +286,115 @@ def test_parameter_ranges_enforced():
         blend(a, b, 0.5, 0.5, "sine", 0.0, 1.0, 1.0, -2.0)
     with pytest.raises(ValueError, match="Unknown reference curve"):
         blend(a, b, 0.5, 0.5, "wobble")
+
+
+# ------------------------------------------------------- branch-qualified pair (RS1.4)
+
+BRANCHES = [{"id": "left", "encoder": "Omni"}, {"id": "right", "encoder": "Omni"}]
+
+
+def row(branch, input_id, component, occurrence=None, port=None, media="clip.mp4"):
+    """One binding. Both branches reuse the same media and the same local port names."""
+    return {"branch": branch, "input_id": input_id, "component": component,
+            "occurrence": occurrence or f"occ-{input_id}",
+            "port": port or f"ref_{component}_0", "slot": f"<{component}>", "media": media}
+
+
+def bindings(order=("left", "right")):
+    return ([row(branch, "street", "image", port="ref_images.ref_image_0") for branch in order]
+            + [row(branch, "motion", "video", port="ref_videos.ref_video_0") for branch in order])
+
+
+def test_same_input_in_two_branches_stays_two_targets():
+    index = placement_index(bindings(), {"left", "right"})
+    left = resolve_placement(index, "left", "street", "image")
+    right = resolve_placement(index, "right", "street", "image")
+    assert left["port"] == right["port"] == "ref_images.ref_image_0"
+    assert left is not right and left["branch"] != right["branch"]
+    assert resolve_placement(index, "other", "street", "image") is None
+    assert len(index) == 4
+
+
+def test_swapping_a_and_b_swaps_roles_not_targets():
+    outputs = encoder_outputs(BRANCHES, bindings())
+    forward = pair_outputs(outputs, "left.conditioning", "right.conditioning")
+    swapped = pair_outputs(outputs, "right.conditioning", "left.conditioning")
+    assert forward["a"] is swapped["b"] and forward["b"] is swapped["a"]
+    assert forward["identity"] != swapped["identity"]
+    # Reordering the input rows changes neither the outputs nor a placement's target.
+    reordered = encoder_outputs(BRANCHES, bindings(("right", "left")))
+    assert {k: v["identity"] for k, v in reordered.items()} == \
+        {k: v["identity"] for k, v in outputs.items()}
+    assert outputs["left.conditioning"]["identity"] != outputs["right.conditioning"]["identity"]
+
+
+def test_ambiguous_placements_are_refused():
+    base = bindings()
+    with pytest.raises(PairError, match="ambiguous placement"):
+        placement_index(base + [row("left", "street", "image", port="ref_images.ref_image_1")])
+    with pytest.raises(PairError, match="claimed by two inputs"):
+        placement_index(base + [row("left", "other", "image", occurrence="occ-street",
+                                    port="ref_images.ref_image_1")])
+    with pytest.raises(PairError, match="two occurrences claim one input"):
+        placement_index(base + [row("left", "street", "video", occurrence="occ-again",
+                                    port="ref_videos.ref_video_9")])
+    with pytest.raises(PairError, match="claimed by two placements"):
+        placement_index(base + [row("left", "other", "image", port="ref_images.ref_image_0")])
+    with pytest.raises(PairError, match="not declared"):
+        placement_index(base, {"left"})
+    with pytest.raises(PairError, match="incomplete"):
+        placement_index([{"input_id": "street", "component": "image"}])
+    with pytest.raises(PairError, match="incomplete"):
+        placement_index([{k: v for k, v in row("left", "street", "image").items() if k != "branch"}])
+    assert len(placement_index(base + base)) == len(placement_index(base))  # identical repeat is idempotent
+
+
+def test_duplicate_or_unusable_encoder_outputs_are_refused():
+    outputs = encoder_outputs(BRANCHES, bindings())
+    with pytest.raises(PairError, match="duplicate encoder output"):
+        pair_outputs(outputs, "left.conditioning", "left.conditioning")
+    with pytest.raises(PairError, match="unknown encoder output"):
+        pair_outputs(outputs, "left.conditioning", "ghost.conditioning")
+    with pytest.raises(PairError, match="duplicate branch id"):
+        encoder_outputs(BRANCHES + [{"id": "left", "encoder": "Omni"}], bindings())
+    with pytest.raises(PairError, match="has no reference slots"):
+        encoder_outputs([BRANCHES[0], {"id": "right", "encoder": "FirstFrame"}], bindings())
+    with pytest.raises(PairError, match="no bound placement"):
+        encoder_outputs(BRANCHES + [{"id": "idle", "encoder": "Omni"}], bindings())
+    joined = {**outputs, "right.conditioning": {**outputs["right.conditioning"], "joined": True}}
+    with pytest.raises(PairError, match="singleton per-branch"):
+        pair_outputs(joined, "left.conditioning", "right.conditioning")
+    multi = {**outputs, "right.conditioning": {**outputs["right.conditioning"], "entries": 2}}
+    with pytest.raises(PairError, match="singleton per-branch"):
+        pair_outputs(multi, "left.conditioning", "right.conditioning")
+    uneven = bindings() + [row("left", "voice", "audio", port="ref_audios.ref_audio_0")]
+    with pytest.raises(PairError, match="matching reference placements"):
+        pair_outputs(encoder_outputs(BRANCHES, uneven), "left.conditioning", "right.conditioning")
+
+
+def test_two_singleton_outputs_feed_one_reducer_then_guides():
+    outputs = encoder_outputs(BRANCHES, bindings())
+    pair = pair_outputs(outputs, "left.conditioning", "right.conditioning")
+    plan = reduction_plan(pair)
+    assert [step["output"] for step in plan["encode"]] == ["left.conditioning", "right.conditioning"]
+    assert plan["reduce"]["inputs"] == ["left.conditioning", "right.conditioning"]
+    assert plan["guides"]["inputs"] == [plan["reduce"]["output"]]
+    assert plan["reduce"]["operation"] == "context_smashing.omni_reference_blend"
+    swapped = reduction_plan(pair_outputs(outputs, "right.conditioning", "left.conditioning"))
+    assert swapped["reduce"]["inputs"] == ["right.conditioning", "left.conditioning"]
+    assert swapped["reduce"]["output"] != plan["reduce"]["output"]
+
+
+def test_reduce_pair_blends_in_a_b_order_and_refuses_one_shared_value():
+    outputs = encoder_outputs(BRANCHES, bindings())
+    pair = pair_outputs(outputs, "left.conditioning", "right.conditioning")
+    a, b = condition(2.0, 10.0), condition(6.0, 30.0)
+    mixed, report = reduce_pair(pair, {"left.conditioning": a, "right.conditioning": b},
+                                context_mix=0.25, reference_latent_mix=0.75)
+    expected, _ = blend(a, b, 0.25, 0.75)
+    assert values(mixed[0][0]) == values(expected[0][0])
+    assert "B tag mismatches=0" in report
+    with pytest.raises(PairError, match="ineffective"):
+        reduce_pair(pair, {"left.conditioning": a, "right.conditioning": a})
+    with pytest.raises(PairError, match="no conditioning supplied"):
+        reduce_pair(pair, {"left.conditioning": a})
