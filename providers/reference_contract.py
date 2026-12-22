@@ -10,7 +10,11 @@ label) establish equivalence, so two packs serve the same
 This module is data only: it imports neither Astrid nor provider code. It is the
 public validator a next provider uses to declare its occurrence contract, and
 the resolver a client uses to query, edit, preview and confirm one occurrence
-against the compiler's ``tag_bindings`` projection. Keeping the join here is
+against the compiler's ``tag_bindings`` projection. ``preflight`` and
+``recheck_selection`` join PK-5's public caller contract onto that same
+declared occurrence: the operation and version identify the call, a provider's
+digest identifies its admitted contribution, and the selection revision binds
+the query, the offered choices and the installed group. Keeping the join here is
 what stops the original binding design, which could pass one provider's tests
 while coupling clients to RAMP.
 """
@@ -41,6 +45,24 @@ COMPONENTS = ('image', 'video', 'audio', 'soundtrack')
 
 QUALIFIED = re.compile(r'^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$')
 IDENTITY = re.compile(r'^[0-9a-f]{12}$')
+_OPERATION_NAME = re.compile(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*')
+_COMPONENT_NAME = re.compile(r'[a-z][a-z0-9_]*')
+
+# PK-5's public preflight contract, joined onto the declared occurrence below.
+# ``OK`` and ``CHOOSE`` are usable answers; ``NONE`` leaves stock generation
+# usable without the effect; the rest are refusals that carry a remedy.
+CAPABILITY_CONTRACT_VERSION = 1
+OK = 'ok'
+CHOOSE = 'choose'
+NONE = 'none'
+NOT_APPLICABLE = 'not_applicable'
+UNAVAILABLE = 'unavailable'
+INCOMPATIBLE = 'incompatible'
+CONFLICT = 'conflict'
+_QUERY_FIELDS = ('host', 'entry', 'operation', 'version', 'shot_occurrence', 'input_id',
+                 'component', 'expected_revision')
+_TEXT_FIELDS = _QUERY_FIELDS[4:]
+_SELECTION_FIELDS = frozenset({'provider', 'digest', 'selection_revision'})
 
 _DECLARATION_FIELDS = frozenset(
     {'operation', 'version', 'kind', 'components', 'schema', 'default', 'caption'})
@@ -257,6 +279,240 @@ def discover(snapshot: Any, query: Mapping[str, Any]) -> dict[str, Any]:
     if 'default' in entry:
         result['default'] = entry['default']
     return result
+
+
+def _remedy(reason: str, fix: str) -> dict[str, str]:
+    return {'reason': reason, 'fix': fix}
+
+
+def parse_query(value: Any) -> dict[str, Any]:
+    """Validate one caller query and return it as the plain eight-field mapping.
+
+    The same fields PK-5's public preflight accepts: unknown fields are refused,
+    never ignored, and the text fields default to empty so a caller can ask a
+    host-level question before it has a shot, an input or a component.
+    """
+    if not isinstance(value, Mapping):
+        _refuse('query', 'must be an object')
+    unknown = sorted(set(value) - set(_QUERY_FIELDS))
+    if unknown:
+        _refuse('query', f'unknown field {unknown[0]!r}')
+    for name in ('host', 'entry'):
+        if not isinstance(value.get(name), str) or not value[name]:
+            _refuse('query', f'a query needs a {name}')
+    operation, version = value.get('operation'), value.get('version')
+    if not isinstance(operation, str) or not _OPERATION_NAME.fullmatch(operation):
+        _refuse('query', 'a query needs a dotted machine-readable operation')
+    if type(version) is not int or version < 1:
+        _refuse('query', 'a query needs a positive integer operation version')
+    parsed: dict[str, Any] = {'host': value['host'], 'entry': value['entry'],
+                              'operation': operation, 'version': version}
+    for name in _TEXT_FIELDS:
+        text = value.get(name, '')
+        if not isinstance(text, str):
+            _refuse('query', f'{name} must be text')
+        parsed[name] = text
+    if parsed['component'] and not _COMPONENT_NAME.fullmatch(parsed['component']):
+        _refuse('query', 'component must be a lowercase word')
+    return {name: parsed[name] for name in _QUERY_FIELDS}
+
+
+def _shot_problem(query: Mapping[str, Any], shot: Any) -> tuple[str, str, str] | None:
+    """Applicability to the supplied shot context, decided before any choice is offered."""
+    if shot is None:
+        return None
+    if not isinstance(shot, Mapping):
+        _refuse('shot', 'a shot context must be an object')
+    occurrence = shot.get('occurrence', '')
+    if query['shot_occurrence'] and occurrence and str(occurrence) != query['shot_occurrence']:
+        return (UNAVAILABLE, f"the shot context is {occurrence!r}, not {query['shot_occurrence']!r}",
+                'reread the shot before asking about it')
+    revision = str(shot.get('revision', ''))
+    if query['expected_revision'] and revision and revision != query['expected_revision']:
+        return (CONFLICT, f"the shot is at revision {revision}, not {query['expected_revision']}",
+                'reread the shot and preview the operation again')
+    if query['input_id']:
+        carried = [item for item in shot.get('inputs') or ()
+                   if isinstance(item, Mapping) and str(item.get('input_id', '')) == query['input_id']]
+        if not carried:
+            return (NOT_APPLICABLE, f"the shot has no input {query['input_id']!r}",
+                    'name an input the shot carries, or author it before asking')
+        components = sorted({str(item.get('component', '')) for item in carried})
+        if query['component'] and query['component'] not in components:
+            return (NOT_APPLICABLE,
+                    f"input {query['input_id']!r} carries {components}, not {query['component']!r}",
+                    'ask about a component the shot actually carries')
+    return None
+
+
+def _decline(answer: dict[str, Any], status: str, reason: str, fix: str) -> dict[str, Any]:
+    answer['status'] = status
+    answer['remedies'].append(_remedy(reason, fix))
+    return answer
+
+
+def _group_revision(value: Any) -> int:
+    if type(value) is not int or value < 0:
+        _refuse('group_revision', 'must be a nonnegative integer')
+    return value
+
+
+def selection_revision_of(query: Mapping[str, Any], choices: Sequence[Mapping[str, Any]],
+                          group_revision: int) -> str:
+    """Query- and group-bound identity of one preview.
+
+    It folds in the whole query (so another input, component or shot revision
+    previews again), each offered contribution's provider, api and digest (so a
+    replaced implementation does), and the installed group's revision (so a
+    moved group does). It is the formula PK-5's ``preflight`` hashes; the
+    choice-set identity :func:`discover` returns is deliberately narrower.
+    """
+    return digest_of({'contract_version': CAPABILITY_CONTRACT_VERSION, 'query': dict(query),
+                      'choices': [{'provider': row['provider'], 'api': row['api'], 'digest': row['digest']}
+                                  for row in choices],
+                      'revision': group_revision})
+
+
+def preflight(snapshot: Any, query: Mapping[str, Any], *, shot: Mapping[str, Any] | None = None,
+              group_revision: int = 0) -> dict[str, Any]:
+    """Ask whether one optional operation applies to a shot and which providers can serve it.
+
+    This is the pack host's answer to PK-5's public preflight. It reads only the
+    admitted snapshot, so it imports no provider code and creates no job. A
+    provider's identity is its declared kind; ``owner`` is the contribution
+    that declared it and ``digest`` its admitted capability identity.
+    ``group_revision`` is the installed group's revision, supplied by the host
+    that holds the group.
+    """
+    document = _document(snapshot)
+    parsed = parse_query(query)
+    group_revision = _group_revision(group_revision)
+    answer: dict[str, Any] = {
+        'contract_version': CAPABILITY_CONTRACT_VERSION, 'status': UNAVAILABLE,
+        'host': parsed['host'], 'entry': parsed['entry'], 'operation': parsed['operation'],
+        'version': parsed['version'],
+        'applicability': {'applicable': False, 'source': 'none', 'components': [], 'limits': []},
+        'choices': [], 'limitations': [], 'remedies': [], 'schema': None, 'selection_revision': '',
+        'shot': None if shot is None else _plain(shot)}
+    if (parsed['host'], parsed['entry']) != (HOST, ENTRY):
+        return _decline(answer, UNAVAILABLE, f"no public entry {parsed['host']}.{parsed['entry']}",
+                        f'ask for {HOST}.{ENTRY}')
+    rows = [row for row in (document.get('operations') or {}).values()
+            if row['operation'] == parsed['operation']]
+    if not rows:
+        declared = ', '.join(sorted({row['operation'] for row in (document.get('operations') or {}).values()})) or 'none'
+        return _decline(answer, UNAVAILABLE,
+                        f"{HOST}.{ENTRY} does not expose {parsed['operation']!r}",
+                        f'ask for one of: {declared}')
+    row = next((item for item in rows if item['version'] == parsed['version']), None)
+    if row is None:
+        declared = ', '.join(f"v{item['version']}" for item in sorted(rows, key=lambda item: item['version']))
+        return _decline(answer, INCOMPATIBLE,
+                        f"{HOST}.{ENTRY} exposes {parsed['operation']} at {declared}, not v{parsed['version']}",
+                        f"ask for {parsed['operation']} at one of: {declared}")
+    answer['schema'] = _plain(row['schema'])
+    if 'default' in row:
+        answer['default'] = _plain(row['default'])
+    answer['applicability'] = {'applicable': True, 'source': 'declared',
+                               'components': list(COMPONENTS), 'limits': []}
+    if parsed['component'] and parsed['component'] not in COMPONENTS:
+        answer['applicability']['applicable'] = False
+        return _decline(answer, NOT_APPLICABLE,
+                        f"{parsed['operation']} v{parsed['version']} does not apply to {parsed['component']!r}",
+                        f"use a component it covers: {', '.join(COMPONENTS)}")
+    refusal = _shot_problem(parsed, shot)
+    if refusal is not None:
+        answer['applicability']['applicable'] = False
+        return _decline(answer, *refusal)
+    apis = {provider['id']: provider['api'] for provider in document.get('providers', ())}
+    choices = [{'provider': choice['provider'], 'owner': choice['owner'], 'api': apis[choice['owner']],
+                'digest': choice['digest'], 'components': list(choice['components'])}
+               for choice in row['choices']
+               if not parsed['component'] or parsed['component'] in choice['components']]
+    choices.sort(key=lambda choice: choice['provider'])
+    for other in sorted(rows, key=lambda item: item['version']):
+        if other['version'] != parsed['version']:
+            for choice in other['choices']:
+                answer['limitations'].append(_remedy(
+                    f"{choice['provider']} implements {parsed['operation']} at v{other['version']}, "
+                    f"not v{parsed['version']}",
+                    f"ask for a version {choice['provider']} declares, or update {choice['owner']}"))
+    answer['choices'] = choices
+    answer['status'] = NONE if not choices else (OK if len(choices) == 1 else CHOOSE)
+    if not choices:
+        scope = f"the {parsed['component']} component" if parsed['component'] else parsed['operation']
+        answer['remedies'].append(_remedy(
+            f"no admitted provider implements {parsed['operation']} v{parsed['version']} for {scope}",
+            'generate without the effect: stock generation stays usable, and a provider can be '
+            'installed and selected later'))
+    answer['selection_revision'] = selection_revision_of(parsed, choices, group_revision)
+    return answer
+
+
+def selection_from_edit(edit: Mapping[str, Any], binding: Mapping[str, Any]) -> dict[str, Any]:
+    """The selection an edit pins: its own query fields plus the saved binding's identity.
+
+    ``edit`` is the :func:`apply_edit` input and ``binding`` the saved row's
+    ``binding``. The host and entry are this host's own constants, so a client
+    never supplies them.
+    """
+    if not isinstance(edit, Mapping) or not isinstance(binding, Mapping):
+        _refuse('selection', 'an edit and its saved binding are required')
+    return {'host': HOST, 'entry': ENTRY,
+            **{name: edit[name] for name in _QUERY_FIELDS[2:] if name in edit},
+            'provider': binding['provider'], 'digest': binding['digest'],
+            'selection_revision': edit['selection_revision']}
+
+
+def recheck_selection(snapshot: Any, selection: Mapping[str, Any], *, shot: Mapping[str, Any] | None = None,
+                      group_revision: int = 0) -> dict[str, Any]:
+    """Revalidate one preview or saved selection when it is submitted.
+
+    Rechecks the entry, the selected provider, its contribution digest and the
+    query- and group-bound revision. A selection that no longer matches is
+    refused with a remedy and its intent kept: it is never changed, dropped or
+    swapped for another provider. A request the host would no longer accept at
+    all (a moved shot, an unknown input) is refused with the host's own status
+    instead of being reported as a missing provider.
+    """
+    if not isinstance(selection, Mapping):
+        _refuse('selection', 'must be an object')
+    unknown = sorted(set(selection) - set(_QUERY_FIELDS) - _SELECTION_FIELDS)
+    if unknown:
+        _refuse('selection', f'unknown field {unknown[0]!r}')
+    provider = selection.get('provider')
+    if not isinstance(provider, str) or not provider:
+        _refuse('selection', 'a selection needs the provider it selected')
+    for name in ('digest', 'selection_revision'):
+        if not isinstance(selection.get(name, ''), str):
+            _refuse('selection', f'{name} must be text')
+    digest, revision = selection.get('digest', ''), selection.get('selection_revision', '')
+    parsed = parse_query({name: selection[name] for name in _QUERY_FIELDS if name in selection})
+    answer = preflight(snapshot, parsed, shot=shot, group_revision=group_revision)
+    intent = {'operation': parsed['operation'], 'version': parsed['version'],
+              'provider': provider, 'digest': digest}
+    current = answer['selection_revision']
+    if answer['status'] not in (OK, CHOOSE, NONE):
+        return {'status': answer['status'], 'intent': intent, 'revision': current,
+                'limitations': answer['limitations'], 'remedies': answer['remedies']}
+    choice = next((row for row in answer['choices'] if row['provider'] == provider), None)
+    if choice is None:
+        return {'status': UNAVAILABLE, 'intent': intent, 'revision': current,
+                'limitations': answer['limitations'], 'remedies': [_remedy(
+                    f"{provider} is not an admitted compatible provider for "
+                    f"{parsed['operation']} v{parsed['version']}",
+                    'restore the pinned provider, reselect a compatible one with a new preview, '
+                    'or reset the effect')]}
+    if revision != current:
+        return {'status': CONFLICT, 'intent': intent, 'revision': current, 'remedies': [_remedy(
+            'the selection was previewed against an older inventory, query or group',
+            'preview the operation again before submitting')]}
+    if digest and choice['digest'] != digest:
+        return {'status': CONFLICT, 'intent': intent, 'revision': current, 'remedies': [_remedy(
+            f'{provider} changed since the preview', 'preview the operation again before submitting')]}
+    return {'status': OK, 'intent': intent, 'revision': current, 'choices': answer['choices'],
+            'binding': {'operation': parsed['operation'], 'version': parsed['version'],
+                        'provider': provider, 'digest': choice['digest']}}
 
 
 def occurrence_index(tag_bindings: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
