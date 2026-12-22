@@ -1,8 +1,9 @@
 # SM-2 distinct image-only fixture: provider pack `imagecut`.
 #
-# A different pack adds an image-only control for the same operation. It proves
-# the contract is provider-neutral: no provider-specific H3 or App edit is
-# needed, and discovery excludes it for components it does not address.
+# A different pack adds an image-only control as its own operation, not as a
+# narrower strength. It proves the contract separates operation semantics from
+# the implementation choice: no provider-specific H3 or App edit is needed, and
+# the strength operation keeps exactly the two kinds that implement it.
 id: imagecut.pack
 api: 1
 sockets: []
@@ -37,10 +38,10 @@ capabilities:
       refuses: []
       cost: 0
 occurrences:
-  - operation: reference.strength
+  - operation: reference.cutout
     version: 1
     kind: imagecut.cutout
-    caption: Image reference strength
+    caption: Image cutout
     components: [image]
     schema:
       type: number

@@ -1,7 +1,6 @@
 {
   "choices": [
     "alternate.strength",
-    "imagecut.cutout",
     "ramp.strength"
   ],
   "components": [
@@ -13,7 +12,6 @@
   "default": 1,
   "digests": {
     "alternate.strength": "317a6e20c940",
-    "imagecut.cutout": "f55f4cd6c8ee",
     "ramp.strength": "be158cd107a2"
   },
   "edit": {
@@ -23,24 +21,32 @@
     "operation": "reference.strength",
     "provider": "ramp.strength",
     "request_id": "edit-9",
-    "selection_revision": "a8a9c54ca79a",
+    "selection_revision": "ef38e3d43bbe",
     "shot_occurrence": "shot-7",
     "value": 0.65,
     "version": 1
   },
   "entry": "h3",
   "host": "steerable_motion",
-  "image_choices": [
-    "alternate.strength",
-    "imagecut.cutout",
-    "ramp.strength"
-  ],
+  "image_operation": {
+    "choices": [
+      "imagecut.cutout"
+    ],
+    "components": [
+      "image"
+    ],
+    "digests": {
+      "imagecut.cutout": "f55f4cd6c8ee"
+    },
+    "operation": "reference.cutout",
+    "version": 1
+  },
   "operation": "reference.strength",
   "preview": {
     "digest": "be158cd107a2",
     "provider": "ramp.strength",
-    "request_digest": "9ac25264b500",
-    "revision": "f05953c71bc6",
+    "request_digest": "f6314dcef3dd",
+    "revision": "108e01941f73",
     "values": [
       {
         "component": "image",
@@ -55,7 +61,7 @@
     "applied": true,
     "digest": "be158cd107a2",
     "provider": "ramp.strength",
-    "request_digest": "9ac25264b500",
+    "request_digest": "f6314dcef3dd",
     "values": [
       {
         "component": "image",
@@ -111,7 +117,7 @@
       "provider": "ramp.strength",
       "version": 1
     },
-    "revision": "f05953c71bc6",
+    "revision": "108e01941f73",
     "values": [
       {
         "component": "image",
@@ -125,7 +131,7 @@
     "minimum": 0,
     "type": "number"
   },
-  "selection_revision": "a8a9c54ca79a",
+  "selection_revision": "ef38e3d43bbe",
   "shot": {
     "inputs": [
       {
