@@ -23,7 +23,7 @@
     "operation": "reference.strength",
     "provider": "ramp.strength",
     "request_id": "edit-9",
-    "selection_revision": "a8a9c54ca79a",
+    "selection_revision": "c3579b9636e7",
     "shot_occurrence": "shot-7",
     "value": 0.65,
     "version": 1
@@ -39,8 +39,8 @@
   "preview": {
     "digest": "be158cd107a2",
     "provider": "ramp.strength",
-    "request_digest": "9ac25264b500",
-    "revision": "f05953c71bc6",
+    "request_digest": "0066b5160bf8",
+    "revision": "7c056ec65dd6",
     "values": [
       {
         "component": "image",
@@ -55,7 +55,7 @@
     "applied": true,
     "digest": "be158cd107a2",
     "provider": "ramp.strength",
-    "request_digest": "9ac25264b500",
+    "request_digest": "0066b5160bf8",
     "values": [
       {
         "component": "image",
@@ -111,11 +111,13 @@
       "provider": "ramp.strength",
       "version": 1
     },
-    "revision": "f05953c71bc6",
+    "revision": "7c056ec65dd6",
     "values": [
       {
         "component": "image",
         "input_id": "street",
+        "occurrence": "occ-street",
+        "port": "ref_images.ref_image_1",
         "value": 0.65
       }
     ]
@@ -125,7 +127,7 @@
     "minimum": 0,
     "type": "number"
   },
-  "selection_revision": "a8a9c54ca79a",
+  "selection_revision": "c3579b9636e7",
   "shot": {
     "inputs": [
       {

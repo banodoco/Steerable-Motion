@@ -231,6 +231,25 @@ def _operation_row(document: Mapping[str, Any], operation: str, version: Any) ->
     return row
 
 
+def _shot_occurrence(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        _refuse('shot_occurrence', 'is required')
+    return value
+
+
+def selection_revision(entry: Mapping[str, Any], shot_occurrence: str) -> str:
+    """Identity of one offered selection: the shot and the admitted inventory.
+
+    The inventory is every admitted choice of the operation with its implementation
+    digest, not just the choices this component can use, so an added, removed or
+    changed implementation moves the revision. ``apply_edit`` recomputes it from the
+    current snapshot; a submitted value is only ever compared, never trusted.
+    """
+    return digest_of({'operation': entry['operation'], 'version': entry['version'],
+                      'shot_occurrence': shot_occurrence,
+                      'inventory': entry['choices']})
+
+
 def discover(snapshot: Any, query: Mapping[str, Any]) -> dict[str, Any]:
     """Resolve the offered implementations for one shot occurrence and component."""
     document = _document(snapshot)
@@ -248,11 +267,11 @@ def discover(snapshot: Any, query: Mapping[str, Any]) -> dict[str, Any]:
     choices = [choice for choice in entry['choices'] if component in choice['components']]
     if not choices:
         _refuse(entry['operation'], f'no admitted provider addresses the {component} component')
+    shot = _shot_occurrence(query.get('shot_occurrence'))
     result = {'protocol': PROTOCOL_VERSION, 'status': 'choose', 'operation': entry['operation'],
               'version': entry['version'], 'component': component,
               'choices': [choice['provider'] for choice in choices],
-              'selection_revision': digest_of({'operation': entry['operation'],
-                                               'version': entry['version'], 'choices': choices}),
+              'selection_revision': selection_revision(entry, shot),
               'schema': entry['schema']}
     if 'default' in entry:
         result['default'] = entry['default']
@@ -298,8 +317,47 @@ def _require_occurrence(tag_bindings, input_id: str, component: str) -> dict[str
     return resolved
 
 
+def _carried_rows(edit: Mapping[str, Any], provider: str, choice: Mapping[str, Any],
+                  tag_bindings: Sequence[Mapping[str, Any]],
+                  active: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Active selections of the edited input that a provider replacement must carry over.
+
+    ``active`` is the earlier ``apply_edit`` results in force for this shot, oldest
+    first. A source or node that moved since a row was saved is refused. Replacing a
+    provider moves every active component of the input to it, so a replacement that
+    cannot address one of them is refused rather than leaving the input split.
+    """
+    rows: dict[tuple[str, str], tuple[str, Mapping[str, Any]]] = {}
+    for saved in active:
+        if not isinstance(saved, Mapping) or not isinstance(saved.get('binding'), Mapping):
+            _refuse('active', 'each active selection must be a saved edit')
+        for row in saved.get('values', ()):
+            rows[(row['input_id'], row['component'])] = (saved['binding']['provider'], row)
+    own = [(component, held, row) for (input_id, component), (held, row) in rows.items()
+           if input_id == edit['input_id']]
+    for component, _, row in own:
+        label = f"{edit['input_id']}.{component}"
+        now = resolve_occurrence(tag_bindings, edit['input_id'], component)
+        if now is None:
+            _refuse(label, 'is no longer a bound occurrence of this job; its source or node was replaced')
+        if (row.get('occurrence'), row.get('port')) != (now['occurrence'], now['port']):
+            _refuse(label, f"source or node was replaced since it was saved "
+                           f"({row.get('occurrence')!r} on {row.get('port')!r} is now "
+                           f"{now['occurrence']!r} on {now['port']!r}); re-author the placement")
+    if all(held == provider for _, held, _ in own):
+        return []
+    unsupported = [component for component, _, _ in own
+                   if component != edit['component'] and component not in choice['components']]
+    if unsupported:
+        _refuse(f"{edit['input_id']}.{edit['component']}",
+                f'provider {provider} cannot replace the active {unsupported} components of '
+                f"{edit['input_id']}; it supports {choice['components']}")
+    return [dict(row) for component, _, row in own if component != edit['component']]
+
+
 def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
-               tag_bindings: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+               tag_bindings: Sequence[Mapping[str, Any]] = (),
+               active: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Validate one occurrence edit against the current revision and binding."""
     document = _document(snapshot)
     if not isinstance(edit, Mapping):
@@ -334,14 +392,26 @@ def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
     except jsonschema.ValidationError as exc:
         _refuse(f"{edit['input_id']}.{edit['component']}", f'value is invalid: {exc.message}')
     resolved = _require_occurrence(tag_bindings, edit['input_id'], edit['component'])
+    # The submitted selection is only compared: it must equal what the current
+    # shot, component and admitted inventory would offer now.
+    current = selection_revision(entry, edit['shot_occurrence'])
+    if edit['selection_revision'] != current:
+        _refuse(f"{edit['input_id']}.{edit['component']}",
+                f'selection {edit["selection_revision"]!r} no longer matches this shot '
+                f'and admitted inventory ({current!r}); rediscover before saving')
+    carried = _carried_rows(edit, provider, choice, tag_bindings, active)
     binding = {'operation': OPERATION, 'version': OPERATION_VERSION,
                'provider': provider, 'digest': choice['digest']}
-    values = [{'input_id': edit['input_id'], 'component': edit['component'], 'value': edit['value']}]
+    own = {'input_id': edit['input_id'], 'component': edit['component'], 'value': edit['value'],
+           'occurrence': resolved['occurrence'], 'port': resolved['port']}
+    rows = {row['component']: row for row in carried}
+    rows[edit['component']] = own
+    values = [rows[component] for component in COMPONENTS if component in rows]
     return {'revision': digest_of({'previous': revision, 'request_id': edit['request_id'],
+                                   'shot_occurrence': edit['shot_occurrence'],
                                    'binding': binding, 'values': values,
-                                   'selection_revision': edit['selection_revision'],
-                                   'occurrences': [{'occurrence': resolved['occurrence'],
-                                                    'port': resolved['port']}]}),
+                                   'selection_revision': current,
+                                   'inventory': entry['choices']}),
             'binding': binding, 'values': values}
 
 
