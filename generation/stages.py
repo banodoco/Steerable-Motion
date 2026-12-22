@@ -275,15 +275,24 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
                                  "component": "image",
                                  "modality": "image", "soundtrack": False,
                                  "port": f"ref_images.ref_image_{index}", "for": declared.get("for")})
+    # A job with declared branches encodes the same authored inputs once per
+    # branch, reusing local port names. Every placement then names its branch so
+    # the occurrence key is (branch, input, component), never input/component
+    # alone. Without declared branches rows stay unqualified.
+    branch_ids = [branch.get("id", f"branch-{index}")
+                  for index, branch in enumerate(job.get("branches") or ())]
+    if branch_ids:
+        tag_bindings = [{**row, "branch": branch} for branch in branch_ids for row in tag_bindings]
     # Provider-neutral occurrence view: join the authored input identity and
     # component to the one verified port. Descriptive only; a label, index or
     # media ID never identifies a placement. Kept alongside tag_bindings so the
     # existing projection is extended, not rewritten.
     occurrence_bindings = sorted(
-        ({"input_id": row["input_id"], "component": row["component"],
+        ({**({"branch": row["branch"]} if branch_ids else {}),
+          "input_id": row["input_id"], "component": row["component"],
           "occurrence": row["occurrence"], "port": row["port"], "slot": row["tag"],
           "for": row["for"]} for row in tag_bindings),
-        key=lambda row: (row["input_id"], row["component"], row["port"]))
+        key=lambda row: (row.get("branch", ""), row["input_id"], row["component"], row["port"]))
     from providers.contributions import selected_provider_metadata, snapshot_from_job
     snapshot = snapshot_from_job(job)
     requested_grants = []

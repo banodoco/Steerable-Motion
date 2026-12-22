@@ -47,6 +47,9 @@ _DECLARATION_FIELDS = frozenset(
 _EDIT_FIELDS = frozenset(
     {'shot_occurrence', 'input_id', 'component', 'operation', 'version', 'provider',
      'selection_revision', 'value', 'expected_revision', 'request_id'})
+# A job with declared branches encodes the same authored inputs once per branch,
+# reusing local port names, so a placement then also names its branch.
+_OPTIONAL_EDIT_FIELDS = frozenset({'branch'})
 
 
 class ReferenceContractError(ValueError):
@@ -259,26 +262,42 @@ def discover(snapshot: Any, query: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
-def occurrence_index(tag_bindings: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+def occurrence_index(tag_bindings: Sequence[Mapping[str, Any]]) -> dict[tuple[str, ...], dict[str, Any]]:
     """Join input identity and component to the compiler's verified port.
 
     The input is the compiler's ``tag_bindings`` projection, extended with the
     authored ``input_id`` and the resolved ``component``. A label, array index or
     media asset cannot identify a placement; only this join can.
+
+    A job without declared branches keys ``(input_id, component)``. A job with
+    declared branches puts the branch on every row and keys
+    ``(branch, input_id, component)``: branches repeat media and local port
+    names, so the input and component alone would merge distinct targets. Mixing
+    branched and unbranched rows is refused.
     """
-    index: dict[tuple[str, str], dict[str, Any]] = {}
+    index: dict[tuple[str, ...], dict[str, Any]] = {}
+    branched: bool | None = None
     for row in tag_bindings:
         if not isinstance(row, Mapping):
             _refuse('bindings', 'each occurrence binding must be an object')
         occurrence = row.get('occurrence')
         component = row.get('component') or ('soundtrack' if row.get('soundtrack') else row.get('modality'))
         port = row.get('port')
+        branch = row.get('branch')
         if (not isinstance(occurrence, str) or not occurrence
-                or component not in COMPONENTS or not isinstance(port, str) or not port):
+                or component not in COMPONENTS or not isinstance(port, str) or not port
+                or 'branch' in row and (not isinstance(branch, str) or not branch.strip())):
             _refuse('bindings', f'incomplete occurrence binding {dict(row)!r}')
+        if branched is None:
+            branched = 'branch' in row
+        elif branched != ('branch' in row):
+            _refuse('bindings', 'branch-qualified and unqualified bindings cannot be mixed')
         resolved = {'occurrence': occurrence, 'input_id': row.get('input_id', occurrence),
                     'component': component, 'port': port, 'slot': row.get('tag', row.get('slot'))}
-        key = (resolved['input_id'], component)
+        key: tuple[str, ...] = (resolved['input_id'], component)
+        if branched:
+            resolved['branch'] = branch
+            key = (branch, *key)
         if key in index and index[key]['port'] != port:
             _refuse(resolved['input_id'], f'two compiled ports claim the {component} component')
         index[key] = resolved
@@ -286,15 +305,29 @@ def occurrence_index(tag_bindings: Sequence[Mapping[str, Any]]) -> dict[tuple[st
 
 
 def resolve_occurrence(tag_bindings: Sequence[Mapping[str, Any]],
-                       input_id: str, component: str) -> dict[str, Any] | None:
-    """Return the verified binding for one authored occurrence, or ``None``."""
-    return occurrence_index(tag_bindings).get((input_id, component))
+                       input_id: str, component: str,
+                       branch: str | None = None) -> dict[str, Any] | None:
+    """Return the verified binding for one authored occurrence, or ``None``.
+
+    Against branch-qualified bindings the branch is required: without it the
+    placement is ambiguous and is refused, never resolved to one branch's port.
+    """
+    index = occurrence_index(tag_bindings)
+    if any(len(key) == 3 for key in index):
+        if branch is None:
+            _refuse(f'{input_id}.{component}', 'is ambiguous across branches; name the branch')
+        return index.get((branch, input_id, component))
+    if branch is not None:
+        _refuse(f'{input_id}.{component}', f'names branch {branch!r} but the job declares no branches')
+    return index.get((input_id, component))
 
 
-def _require_occurrence(tag_bindings, input_id: str, component: str) -> dict[str, Any]:
-    resolved = resolve_occurrence(tag_bindings, input_id, component)
+def _require_occurrence(tag_bindings, input_id: str, component: str,
+                        branch: str | None = None) -> dict[str, Any]:
+    resolved = resolve_occurrence(tag_bindings, input_id, component, branch)
     if resolved is None:
-        _refuse(f'{input_id}.{component}', 'is not a bound occurrence of this job; author the placement first')
+        where = f'{branch}.{input_id}.{component}' if branch else f'{input_id}.{component}'
+        _refuse(where, 'is not a bound occurrence of this job; author the placement first')
     return resolved
 
 
@@ -304,7 +337,7 @@ def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
     document = _document(snapshot)
     if not isinstance(edit, Mapping):
         _refuse('edit', 'must be an object')
-    unknown = sorted(set(edit) - _EDIT_FIELDS)
+    unknown = sorted(set(edit) - _EDIT_FIELDS - _OPTIONAL_EDIT_FIELDS)
     if unknown:
         _refuse('edit', f'unknown edit fields {unknown}')
     missing = sorted(_EDIT_FIELDS - set(edit))
@@ -333,10 +366,11 @@ def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
         jsonschema.Draft202012Validator(entry['schema'], registry=_REGISTRY).validate(edit['value'])
     except jsonschema.ValidationError as exc:
         _refuse(f"{edit['input_id']}.{edit['component']}", f'value is invalid: {exc.message}')
-    resolved = _require_occurrence(tag_bindings, edit['input_id'], edit['component'])
+    resolved = _require_occurrence(tag_bindings, edit['input_id'], edit['component'], edit.get('branch'))
     binding = {'operation': OPERATION, 'version': OPERATION_VERSION,
                'provider': provider, 'digest': choice['digest']}
-    values = [{'input_id': edit['input_id'], 'component': edit['component'], 'value': edit['value']}]
+    values = [{**({'branch': edit['branch']} if 'branch' in edit else {}),
+               'input_id': edit['input_id'], 'component': edit['component'], 'value': edit['value']}]
     return {'revision': digest_of({'previous': revision, 'request_id': edit['request_id'],
                                    'binding': binding, 'values': values,
                                    'selection_revision': edit['selection_revision'],
@@ -353,8 +387,9 @@ def project_preview(saved: Mapping[str, Any],
     binding = saved['binding']
     values = []
     for value in saved.get('values', ()):
-        resolved = _require_occurrence(tag_bindings, value['input_id'], value['component'])
-        values.append({'input_id': value['input_id'], 'component': value['component'],
+        resolved = _require_occurrence(tag_bindings, value['input_id'], value['component'], value.get('branch'))
+        values.append({**({'branch': value['branch']} if 'branch' in value else {}),
+                       'input_id': value['input_id'], 'component': value['component'],
                        'slot': resolved['slot'], 'port': resolved['port'], 'value': value['value']})
     preview = {'revision': saved.get('revision'), 'provider': binding['provider'],
                'digest': binding['digest'], 'values': values}
@@ -377,11 +412,12 @@ def confirm_receipt(snapshot: Any, preview: Mapping[str, Any],
                 f"implementation digest drifted from {preview.get('digest')!r} to {choice['digest']!r}; re-preview")
     values = []
     for row in preview.get('values', ()):
-        resolved = _require_occurrence(tag_bindings, row['input_id'], row['component'])
+        resolved = _require_occurrence(tag_bindings, row['input_id'], row['component'], row.get('branch'))
         if resolved['port'] != row['port'] or resolved['slot'] != row['slot']:
             _refuse(f"{row['input_id']}.{row['component']}",
                     'resolved port changed since preview; re-author the placement')
-        values.append({'input_id': row['input_id'], 'component': row['component'],
+        values.append({**({'branch': row['branch']} if 'branch' in row else {}),
+                       'input_id': row['input_id'], 'component': row['component'],
                        'slot': row['slot'], 'port': row['port'], 'value': row['value']})
     return {'request_digest': preview.get('request_digest'), 'provider': preview['provider'],
             'digest': preview['digest'], 'applied': True, 'values': values}

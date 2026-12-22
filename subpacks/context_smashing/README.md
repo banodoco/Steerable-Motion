@@ -35,9 +35,12 @@ be exercised on a plain CPU host.
   The pair replaces the early prompt/reference combine; it never consumes its
   result. Swapping A/B swaps roles only; repeated media and identical local port
   names stay distinct targets. Duplicate outputs, ambiguous IDs and joined or
-  multi-entry inputs are refused. The host's `occurrence_index` and
-  `generation/stages.py` `tag_bindings` still key without a branch and must adopt
-  this key outside this subpack.
+  multi-entry inputs are refused. The host adopts the same key: when a job
+  declares `branches`, `generation/stages.py` emits one `tag_bindings` and
+  `occurrence_bindings` row set per branch, and
+  `providers.reference_contract.occurrence_index` keys
+  `(branch, input_id, component)`; resolving without a branch is refused as
+  ambiguous.
 - `tests/test_omni_blend.py` — the focused proof.
 - `NOTICE` — upstream attribution.
 
