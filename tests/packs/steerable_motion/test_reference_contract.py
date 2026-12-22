@@ -3,7 +3,8 @@
 The tests freeze four things the next provider depends on:
 
 * discovery - which provider packs implement ``reference.strength@1`` and which
-  components each one addresses, derived only from admitted YAML metadata;
+  components each one addresses, derived only from admitted YAML metadata, and
+  the distinct image-only operation a pack adds without a host edit;
 * the expected-revision edit loop - a saved choice, its preview and its receipt,
   refused once the shot revision has moved;
 * the public validator - the single place that decides whether an operation
@@ -68,7 +69,7 @@ def bindings_from(fixture):
 
 
 class DiscoveryTests(unittest.TestCase):
-    """The frozen discovery fixtures: two equal implementations and one narrower."""
+    """The frozen discovery fixtures: two equal strengths and one distinct operation."""
 
     @classmethod
     def setUpClass(cls):
@@ -84,28 +85,52 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(entry['schema'], example()['schema'])
         self.assertEqual(entry['default'], example()['default'])
         providers = [choice['provider'] for choice in entry['choices']]
-        self.assertEqual(providers, ['alternate.strength', 'imagecut.cutout', 'ramp.strength'])
-        # Two of them address every component; equivalence is declared, not assumed.
+        self.assertEqual(providers, ['alternate.strength', 'ramp.strength'])
+        # Both address every component; equivalence is declared, not assumed.
         full = [c for c in entry['choices'] if c['components'] == list(rc.COMPONENTS)]
         self.assertEqual([c['provider'] for c in full], ['alternate.strength', 'ramp.strength'])
         digests = {c['provider']: c['digest'] for c in entry['choices']}
-        self.assertEqual(len(set(digests.values())), 3)
+        self.assertEqual(len(set(digests.values())), 2)
 
     def test_operation_index_is_declared_not_imported(self):
         entry = rc.operation_index(self.snapshot.document)['reference.strength@1']
         for choice in entry['choices']:
             self.assertEqual(choice['digest'], example()['digests'][choice['provider']])
 
-    def test_distinct_image_only_provider_narrows_components(self):
-        entry = rc.operation_index(self.snapshot.document)['reference.strength@1']
-        image_only = [c for c in entry['choices'] if c['components'] == ['image']]
-        self.assertEqual([c['provider'] for c in image_only], ['imagecut.cutout'])
+    def test_distinct_image_only_operation_is_discovered_independently(self):
+        index = rc.operation_index(self.snapshot.document)
+        image_only = index['reference.cutout@1']
+        self.assertEqual(image_only['operation'], example()['image_operation']['operation'])
+        self.assertEqual([c['provider'] for c in image_only['choices']],
+                         example()['image_operation']['choices'])
+        self.assertEqual(image_only['choices'][0]['components'],
+                         example()['image_operation']['components'])
+        # It is not a third strength: the strength operation offers exactly two kinds.
+        self.assertEqual([c['provider'] for c in index['reference.strength@1']['choices']],
+                         example()['choices'])
+
+    def test_the_image_only_operation_edits_independently(self):
+        frozen = example()
+        saved = rc.apply_edit(self.snapshot, {
+            "shot_occurrence": "shot-7", "input_id": "actor", "component": "image",
+            "operation": "reference.cutout", "version": 1, "provider": "imagecut.cutout",
+            "selection_revision": frozen['selection_revision'], "value": 0.4,
+            "expected_revision": frozen['revision'], "request_id": "edit-cutout"},
+            revision=frozen['revision'], tag_bindings=bindings_from(frozen))
+        # The saved binding names the operation that was edited, not the strength.
+        self.assertEqual(saved['binding']['operation'], 'reference.cutout')
+        self.assertEqual(saved['binding']['provider'], 'imagecut.cutout')
+        self.assertEqual([c['provider'] for c in
+                          rc.operation_index(self.snapshot.document)['reference.strength@1']['choices']],
+                         frozen['choices'])
 
     def test_shared_snapshot_carries_the_frozen_index(self):
         operations = self.snapshot.as_dict()['operations']
-        self.assertEqual(sorted(operations), ['reference.strength@1'])
+        self.assertEqual(sorted(operations), ['reference.cutout@1', 'reference.strength@1'])
         self.assertEqual([c['provider'] for c in operations['reference.strength@1']['choices']],
                          example()['choices'])
+        self.assertEqual([c['provider'] for c in operations['reference.cutout@1']['choices']],
+                         example()['image_operation']['choices'])
         # The admitted snapshot is the shared object, not a template per client.
         with self.assertRaises(TypeError):
             self.snapshot.document['operations']['reference.strength@1']['schema']['minimum'] = 0.5
@@ -117,6 +142,18 @@ class DiscoveryTests(unittest.TestCase):
             snapshot_of(load_provider('ramp-strength.yaml'),
                         load_provider('alternate-strength.yaml', rival)).as_dict()
         self.assertIn('different value schema', str(caught.exception))
+
+    def test_a_lone_strength_declaration_must_match_the_host_contract(self):
+        def widened(raw):
+            raw['occurrences'][0]['schema'] = {'type': 'number', 'minimum': 0, 'maximum': 2}
+
+        def wrong_default(raw):
+            raw['occurrences'][0]['default'] = 0.5
+
+        for mutate in (widened, wrong_default):
+            with self.assertRaises(rc.ReferenceContractError) as caught:
+                snapshot_of(load_provider('ramp-strength.yaml', mutate)).as_dict()
+            self.assertIn('than the host publishes', str(caught.exception))
 
     def test_provider_kind_must_be_a_declared_capability(self):
         def stray(raw):
@@ -237,7 +274,8 @@ class ExpectedRevisionEditTests(unittest.TestCase):
 
     def test_provider_that_cannot_use_the_component_is_refused(self):
         with self.assertRaises(rc.ReferenceContractError) as caught:
-            rc.apply_edit(self.snapshot, self.edit(provider='imagecut.cutout', component='soundtrack'),
+            rc.apply_edit(self.snapshot, self.edit(provider='imagecut.cutout', component='soundtrack',
+                                                   operation='reference.cutout'),
                           revision=self.frozen['revision'], tag_bindings=self.bindings)
         self.assertIn('soundtrack', str(caught.exception))
 
@@ -518,14 +556,18 @@ class SharedCallerReplayTests(unittest.TestCase):
 
     def test_a_component_nobody_addresses_leaves_stock_generation_usable(self):
         image_only = snapshot_of(load_provider('image-cutout.yaml'))
-        answer = self.ask(image_only, input_id='motion', component='soundtrack')
+        # RS1.3 separates the image-only pack onto its own operation; ask the
+        # operation that pack declares, for a component it does not address.
+        cutout = {'operation': 'reference.cutout', 'version': 1}
+        answer = self.ask(image_only, input_id='motion', component='soundtrack', **cutout)
         self.assertEqual(answer['status'], rc.NONE)
         self.assertEqual(answer['choices'], [])
         self.assertIn('stock generation stays usable', answer['remedies'][0]['fix'])
         self.assertTrue(answer['selection_revision'])
-        self.assertEqual(self.recheck(image_only, {**self.query(input_id='motion', component='soundtrack'),
+        self.assertEqual(self.recheck(image_only, {**self.query(input_id='motion', component='soundtrack',
+                                                                **cutout),
                                                    'provider': 'ramp.strength'})['status'], rc.UNAVAILABLE)
-        self.assertEqual(self.ask(image_only)['status'], rc.OK)
+        self.assertEqual(self.ask(image_only, **cutout)['status'], rc.OK)
 
     def test_the_shot_context_decides_applicability_before_any_choice(self):
         unknown = self.ask(self.two, component='depth')
