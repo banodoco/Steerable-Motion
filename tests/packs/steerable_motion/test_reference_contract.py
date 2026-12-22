@@ -1,17 +1,20 @@
 """SM-2: provider-neutral occurrence contract, discovery fixtures and validator.
 
-The tests freeze three things the next provider depends on:
+The tests freeze four things the next provider depends on:
 
 * discovery - which provider packs implement ``reference.strength@1`` and which
   components each one addresses, derived only from admitted YAML metadata, and
   the distinct image-only operation a pack adds without a host edit;
 * the expected-revision edit loop - a saved choice, its preview and its receipt,
-  refused once the shot revision has moved; and
+  refused once the shot revision has moved;
 * the public validator - the single place that decides whether an operation
-  declaration is well formed, pack-owned and safely local.
+  declaration is well formed, pack-owned and safely local; and
+* the PK-5 caller replay - the same two providers, one provider, an unavailable
+  provider and a stale selection through public preflight, edit and recheck.
 
 Nothing here loads provider code. Every fact comes from an admitted manifest.
 """
+import hashlib
 import json
 import re
 import subprocess
@@ -350,6 +353,262 @@ class ExpectedRevisionFixtureTests(unittest.TestCase):
         entry = rc.operation_index(self.snapshot.document)['reference.strength@1']
         admitted = {choice['provider'] for choice in entry['choices']}
         self.assertEqual(admitted, set(self.frozen['providers']))
+
+
+class SharedCallerReplayTests(unittest.TestCase):
+    """PK-5's caller replay on the declared occurrence: preflight, edit and recheck.
+
+    The same two providers, one provider, an unavailable operation or provider
+    and a stale selection run through the public calls, and the identities they
+    return are compared with the recorded fixture rather than asserted by shape.
+    """
+
+    GROUP = 3
+    REVISIONS = {'two': '9fe05cb10fc7', 'one': '11364e3aea35', 'moved_group': 'ecf98a579c17'}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.frozen = example()
+        cls.bindings = bindings_from(cls.frozen)
+        cls.two = snapshot_of(load_provider('ramp-strength.yaml'), load_provider('alternate-strength.yaml'))
+        cls.one = snapshot_of(load_provider('ramp-strength.yaml'))
+        cls.shot = {'occurrence': 'shot-7', 'revision': cls.frozen['revision'],
+                    'inputs': [{'input_id': 'street', 'component': 'image'},
+                               {'input_id': 'motion', 'component': 'video'},
+                               {'input_id': 'motion', 'component': 'soundtrack'}]}
+
+    def query(self, **overrides):
+        base = {'host': 'steerable_motion', 'entry': 'h3', 'operation': 'reference.strength',
+               'version': 1, 'shot_occurrence': 'shot-7', 'input_id': 'street',
+               'component': 'image', 'expected_revision': self.frozen['revision']}
+        base.update(overrides)
+        return base
+
+    def ask(self, snapshot, group=GROUP, shot=None, **overrides):
+        return rc.preflight(snapshot, self.query(**overrides), shot=shot or self.shot, group_revision=group)
+
+    def select(self, answer, provider, **overrides):
+        digest = next(row['digest'] for row in answer['choices'] if row['provider'] == provider)
+        return {**self.query(), 'provider': provider, 'digest': digest,
+                'selection_revision': answer['selection_revision'], **overrides}
+
+    def recheck(self, snapshot, selection, group=GROUP, shot=None):
+        return rc.recheck_selection(snapshot, selection, shot=shot or self.shot, group_revision=group)
+
+    @staticmethod
+    def pk5_revision(query, answer, group):
+        """PK-5's hash, restated here so the two sides cannot drift apart unseen."""
+        payload = {'contract_version': 1, 'query': query,
+                   'choices': [{'provider': row['provider'], 'api': row['api'], 'digest': row['digest']}
+                               for row in answer['choices']], 'revision': group}
+        encoded = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
+        return hashlib.sha256(encoded).hexdigest()[:12]
+
+    def test_two_providers_are_offered_with_their_actual_identities(self):
+        answer = self.ask(self.two)
+        self.assertEqual(answer['status'], rc.CHOOSE)
+        self.assertEqual([row['provider'] for row in answer['choices']],
+                         ['alternate.strength', 'ramp.strength'])
+        self.assertEqual({row['provider']: row['digest'] for row in answer['choices']},
+                         {name: self.frozen['digests'][name]
+                          for name in ('alternate.strength', 'ramp.strength')})
+        self.assertEqual([row['owner'] for row in answer['choices']], ['alternate.pack', 'ramp.pack'])
+        self.assertEqual([row['api'] for row in answer['choices']], [1, 1])
+        self.assertEqual((answer['host'], answer['entry'], answer['operation'], answer['version']),
+                         ('steerable_motion', 'h3', 'reference.strength', 1))
+        self.assertEqual(answer['schema'], self.frozen['schema'])
+        self.assertEqual(answer['default'], self.frozen['default'])
+        self.assertEqual(answer['remedies'], [])
+        self.assertEqual(answer['selection_revision'], self.REVISIONS['two'])
+        self.assertEqual(answer['selection_revision'],
+                         self.pk5_revision(self.query(), answer, self.GROUP))
+
+    def test_the_choice_set_agrees_with_discovery_but_the_revision_is_narrower_there(self):
+        answer = self.ask(self.two)
+        found = rc.discover(self.two, self.query())
+        self.assertEqual([row['provider'] for row in answer['choices']], found['choices'])
+        # discover names the choice set; the preflight revision also binds query and group.
+        self.assertNotEqual(answer['selection_revision'], found['selection_revision'])
+        self.assertEqual(found['selection_revision'],
+                         rc.discover(self.two, self.query(input_id='motion'))['selection_revision'])
+
+    def test_one_provider_is_a_single_ok_choice(self):
+        answer = self.ask(self.one)
+        self.assertEqual(answer['status'], rc.OK)
+        self.assertEqual([(row['provider'], row['digest']) for row in answer['choices']],
+                         [('ramp.strength', self.frozen['digests']['ramp.strength'])])
+        self.assertEqual(answer['selection_revision'], self.REVISIONS['one'])
+        self.assertEqual(answer['selection_revision'], self.pk5_revision(self.query(), answer, self.GROUP))
+
+    def test_revision_is_bound_to_the_query_the_group_and_the_choices(self):
+        base = self.ask(self.two)['selection_revision']
+        moved_group = self.ask(self.two, group=self.GROUP + 1)
+        self.assertEqual(moved_group['selection_revision'], self.REVISIONS['moved_group'])
+        self.assertNotEqual(moved_group['selection_revision'], base)
+        other_input = self.ask(self.two, input_id='motion', component='video')
+        self.assertNotEqual(other_input['selection_revision'], base)
+        other_component = self.ask(self.two, component='video')
+        self.assertNotEqual(other_component['selection_revision'], base)
+        self.assertNotEqual(self.ask(self.one)['selection_revision'], base)
+        # An unchanged request answers with an unchanged identity.
+        self.assertEqual(self.ask(self.two)['selection_revision'], base)
+
+    def test_a_replaced_implementation_changes_the_revision_and_digest(self):
+        def tuned(raw):
+            raw['capabilities']['alternate.strength']['source_ref'] = 'a replaced implementation'
+        replaced = snapshot_of(load_provider('ramp-strength.yaml'),
+                               load_provider('alternate-strength.yaml', tuned))
+        before, after = self.ask(self.two), self.ask(replaced)
+        self.assertNotEqual(before['selection_revision'], after['selection_revision'])
+        digests = lambda answer: {row['provider']: row['digest'] for row in answer['choices']}
+        self.assertEqual(digests(before)['ramp.strength'], digests(after)['ramp.strength'])
+        self.assertNotEqual(digests(before)['alternate.strength'], digests(after)['alternate.strength'])
+        selection = self.select(before, 'alternate.strength')
+        rechecked = self.recheck(replaced, selection)
+        self.assertEqual(rechecked['status'], rc.CONFLICT)
+        self.assertEqual(rechecked['revision'], after['selection_revision'])
+        self.assertEqual(rechecked['intent']['digest'], selection['digest'])
+        self.assertNotIn('binding', rechecked)
+
+    def test_edit_then_recheck_pins_the_saved_binding(self):
+        answer = self.ask(self.two)
+        edit = dict(self.frozen['edit'], selection_revision=answer['selection_revision'])
+        saved = rc.apply_edit(self.two, edit, revision=self.frozen['revision'], tag_bindings=self.bindings)
+        # The selection the edit carries is part of what was saved.
+        stale_edit = dict(edit, selection_revision=self.frozen['selection_revision'])
+        self.assertNotEqual(saved['revision'],
+                            rc.apply_edit(self.two, stale_edit, revision=self.frozen['revision'],
+                                          tag_bindings=self.bindings)['revision'])
+        selection = rc.selection_from_edit(edit, saved['binding'])
+        self.assertEqual(selection['selection_revision'], answer['selection_revision'])
+        self.assertEqual(selection['digest'], self.frozen['digests']['ramp.strength'])
+        self.assertEqual(selection['host'], 'steerable_motion')
+        rechecked = self.recheck(self.two, selection)
+        self.assertEqual(rechecked['status'], rc.OK)
+        self.assertEqual(rechecked['binding'], saved['binding'])
+        self.assertEqual(rechecked['revision'], answer['selection_revision'])
+        self.assertEqual([row['provider'] for row in rechecked['choices']],
+                         ['alternate.strength', 'ramp.strength'])
+
+    def test_edit_recorded_against_the_discovery_revision_is_not_a_current_preview(self):
+        # The frozen edit carries discover's choice-set revision, which is not
+        # the query- and group-bound identity a submit-time recheck requires.
+        saved = rc.apply_edit(self.two, self.frozen['edit'], revision=self.frozen['revision'],
+                              tag_bindings=self.bindings)
+        rechecked = self.recheck(self.two, rc.selection_from_edit(self.frozen['edit'], saved['binding']))
+        self.assertEqual(rechecked['status'], rc.CONFLICT)
+        self.assertEqual(rechecked['revision'], self.REVISIONS['two'])
+
+    def test_stale_selection_is_refused_when_the_group_the_shot_or_the_query_moved(self):
+        answer = self.ask(self.two)
+        selection = self.select(answer, 'ramp.strength')
+        moved = self.recheck(self.two, selection, group=self.GROUP + 1)
+        self.assertEqual(moved['status'], rc.CONFLICT)
+        self.assertEqual(moved['revision'], self.REVISIONS['moved_group'])
+        self.assertIn('preview the operation again', moved['remedies'][0]['fix'])
+        self.assertNotIn('binding', moved)
+        self.assertEqual(moved['intent'], {'operation': 'reference.strength', 'version': 1,
+                                           'provider': 'ramp.strength',
+                                           'digest': self.frozen['digests']['ramp.strength']})
+        reselected = self.recheck(self.two, dict(selection, input_id='motion', component='video'))
+        self.assertEqual(reselected['status'], rc.CONFLICT)
+        later = dict(self.shot, revision=self.frozen['stale_revision'])
+        shot_moved = self.recheck(self.two, selection, shot=later)
+        self.assertEqual(shot_moved['status'], rc.CONFLICT)
+        self.assertIn(self.frozen['stale_revision'], shot_moved['remedies'][0]['reason'])
+        self.assertNotIn('binding', shot_moved)
+
+    def test_a_digest_that_no_longer_matches_is_refused_with_a_current_revision(self):
+        answer = self.ask(self.two)
+        rechecked = self.recheck(self.two, self.select(answer, 'ramp.strength', digest='0' * 12))
+        self.assertEqual(rechecked['status'], rc.CONFLICT)
+        self.assertIn('changed since the preview', rechecked['remedies'][0]['reason'])
+
+    def test_a_withdrawn_provider_keeps_its_intent_and_is_never_replaced(self):
+        answer = self.ask(self.two)
+        selection = self.select(answer, 'ramp.strength')
+        self.assertEqual(self.recheck(self.two, selection)['status'], rc.OK)
+        withdrawn = snapshot_of(load_provider('alternate-strength.yaml'))
+        rechecked = self.recheck(withdrawn, selection)
+        self.assertEqual(rechecked['status'], rc.UNAVAILABLE)
+        self.assertEqual(rechecked['intent'], {'operation': 'reference.strength', 'version': 1,
+                                               'provider': 'ramp.strength', 'digest': selection['digest']})
+        self.assertEqual(set(rechecked), {'status', 'intent', 'revision', 'limitations', 'remedies'})
+        self.assertIn('restore the pinned provider', rechecked['remedies'][0]['fix'])
+        # The surviving provider is offered, never silently chosen.
+        self.assertEqual(rechecked['revision'], self.ask(withdrawn)['selection_revision'])
+
+    def test_unavailable_operation_host_or_entry_has_no_choices_and_no_revision(self):
+        for overrides in ({'operation': 'reference.sharpness'}, {'host': 'other_host'},
+                          {'entry': 'other_entry'}):
+            answer = self.ask(self.two, **overrides)
+            self.assertEqual(answer['status'], rc.UNAVAILABLE, overrides)
+            self.assertEqual((answer['choices'], answer['selection_revision']), ([], ''))
+            self.assertFalse(answer['applicability']['applicable'])
+            self.assertTrue(answer['remedies'][0]['fix'])
+        self.assertIn('reference.strength', self.ask(self.two, operation='reference.sharpness')['remedies'][0]['fix'])
+
+    def test_an_incompatible_version_names_what_is_exposed(self):
+        answer = self.ask(self.two, version=2)
+        self.assertEqual(answer['status'], rc.INCOMPATIBLE)
+        self.assertEqual(answer['choices'], [])
+        self.assertIn('v1', answer['remedies'][0]['fix'])
+
+    def test_a_component_nobody_addresses_leaves_stock_generation_usable(self):
+        image_only = snapshot_of(load_provider('image-cutout.yaml'))
+        # RS1.3 separates the image-only pack onto its own operation; ask the
+        # operation that pack declares, for a component it does not address.
+        cutout = {'operation': 'reference.cutout', 'version': 1}
+        answer = self.ask(image_only, input_id='motion', component='soundtrack', **cutout)
+        self.assertEqual(answer['status'], rc.NONE)
+        self.assertEqual(answer['choices'], [])
+        self.assertIn('stock generation stays usable', answer['remedies'][0]['fix'])
+        self.assertTrue(answer['selection_revision'])
+        self.assertEqual(self.recheck(image_only, {**self.query(input_id='motion', component='soundtrack',
+                                                                **cutout),
+                                                   'provider': 'ramp.strength'})['status'], rc.UNAVAILABLE)
+        self.assertEqual(self.ask(image_only, **cutout)['status'], rc.OK)
+
+    def test_the_shot_context_decides_applicability_before_any_choice(self):
+        unknown = self.ask(self.two, component='depth')
+        self.assertEqual(unknown['status'], rc.NOT_APPLICABLE)
+        self.assertIn('soundtrack', unknown['remedies'][0]['fix'])
+        missing = self.ask(self.two, input_id='missing')
+        self.assertEqual((missing['status'], missing['choices']), (rc.NOT_APPLICABLE, []))
+        self.assertIn('missing', missing['remedies'][0]['reason'])
+        wrong = self.ask(self.two, input_id='street', component='video')
+        self.assertEqual(wrong['status'], rc.NOT_APPLICABLE)
+        # An input carrying two components answers for each, not only its first.
+        self.assertEqual(self.ask(self.two, input_id='motion', component='soundtrack')['status'], rc.CHOOSE)
+        other = self.ask(self.two, shot_occurrence='shot-9')
+        self.assertEqual(other['status'], rc.UNAVAILABLE)
+        stale = self.ask(self.two, expected_revision=self.frozen['stale_revision'])
+        self.assertEqual(stale['status'], rc.CONFLICT)
+        self.assertIn(self.frozen['stale_revision'], stale['remedies'][0]['reason'])
+        self.assertEqual(stale['selection_revision'], '')
+
+    def test_a_query_without_a_shot_context_is_a_host_level_question(self):
+        answer = rc.preflight(self.two, {'host': 'steerable_motion', 'entry': 'h3',
+                                         'operation': 'reference.strength', 'version': 1})
+        self.assertEqual(answer['status'], rc.CHOOSE)
+        self.assertIsNone(answer['shot'])
+        self.assertEqual(answer['selection_revision'], self.pk5_revision(
+            {'host': 'steerable_motion', 'entry': 'h3', 'operation': 'reference.strength', 'version': 1,
+             'shot_occurrence': '', 'input_id': '', 'component': '', 'expected_revision': ''},
+            answer, 0))
+
+    def test_malformed_queries_selections_and_revisions_are_refused(self):
+        for bad in ({**self.query(), 'provider': 'ramp.strength'}, self.query(operation='Reference strength'),
+                    self.query(version=0), self.query(version=True), {**self.query(), 'host': ''},
+                    self.query(component='Image'), self.query(input_id=3), 'query'):
+            with self.assertRaises(rc.ReferenceContractError, msg=bad):
+                rc.preflight(self.two, bad)
+        with self.assertRaises(rc.ReferenceContractError):
+            rc.preflight(self.two, self.query(), group_revision=-1)
+        with self.assertRaises(rc.ReferenceContractError):
+            rc.recheck_selection(self.two, {**self.query(), 'selection_revision': 'x'})
+        with self.assertRaises(rc.ReferenceContractError):
+            rc.recheck_selection(self.two, {**self.query(), 'provider': 'ramp.strength', 'kind': 'x'})
 
 
 class ValidatorTests(unittest.TestCase):
