@@ -191,12 +191,29 @@ def validate_provider_occurrences(owner: str, fields: Mapping[str, Any]) -> tupl
     return tuple(validated)
 
 
+# The host owns the value contract of each operation it publishes. A provider
+# declaration must match it: a lone declaration may not define the operation's
+# schema or default for itself. Operations the host does not publish are
+# admitted from their declarations, so a pack can add a distinct control, such
+# as an image-only operation, without a host edit.
+HOST_OPERATIONS = {
+    f'{OPERATION}@{OPERATION_VERSION}': {
+        'schema': {'type': 'number', 'minimum': 0, 'maximum': 1},
+        'default': 1,
+    },
+}
+
+
 def operation_index(document: Mapping[str, Any]) -> dict[str, Any]:
     """Frozen discovery index: ``operation@version`` -> equivalent provider choices.
 
-    Every provider advertising one operation must publish the identical value
-    schema; a disagreement is an equivalence failure, not a client choice.
-    Unused providers are still indexed, so discovery is independent of selection.
+    An operation the host publishes keeps the host's value contract: a provider
+    declaration must match it rather than define its own, so a lone declaration
+    cannot move the operation's schema or default. Every other operation is
+    admitted from its declarations, and providers of one operation must publish
+    the identical value schema; a disagreement is an equivalence failure, not a
+    client choice. Unused providers are still indexed, so discovery is
+    independent of selection.
     """
     document = _document(document)
     capabilities = document.get('capabilities', {})
@@ -206,14 +223,25 @@ def operation_index(document: Mapping[str, Any]) -> dict[str, Any]:
         for declaration in provider['fields'].get('occurrences', ()):
             row = validate_occurrence_declaration(identifier, declaration)
             key = f"{row['operation']}@{row['version']}"
+            published = HOST_OPERATIONS.get(key)
+            if published is not None:
+                if row['schema'] != published['schema']:
+                    _refuse(identifier,
+                            f'operation {key} declares a different value schema than the host publishes')
+                if 'default' in row and row['default'] != published.get('default'):
+                    _refuse(identifier,
+                            f'operation {key} declares a different default than the host publishes')
+                schema, default = published['schema'], published.get('default')
+            else:
+                schema, default = row['schema'], row.get('default')
             entry = index.setdefault(key, {'operation': row['operation'], 'version': row['version'],
-                                           'schema': row['schema'], 'choices': []})
-            if entry['schema'] != row['schema']:
+                                           'schema': schema, 'choices': []})
+            if entry['schema'] != schema:
                 _refuse(identifier, f'operation {key} declares a different value schema than another provider')
-            if 'default' in row:
-                if entry.get('default', row['default']) != row['default']:
+            if default is not None:
+                if entry.get('default', default) != default:
                     _refuse(identifier, f'operation {key} declares a different default than another provider')
-                entry['default'] = row['default']
+                entry['default'] = default
             capability = capabilities.get(row['kind'])
             if not isinstance(capability, Mapping):
                 _refuse(identifier, f'occurrence kind {row["kind"]} is not in the admitted snapshot')
@@ -226,11 +254,10 @@ def operation_index(document: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _operation_row(document: Mapping[str, Any], operation: str, version: Any) -> Mapping[str, Any]:
-    if (operation, version) != (OPERATION, OPERATION_VERSION):
-        _refuse(operation, f'unknown occurrence operation; use {OPERATION}@{OPERATION_VERSION}')
+    """Return one advertised operation, whatever its family, or refuse."""
     row = (document.get('operations') or {}).get(f'{operation}@{version}')
     if row is None:
-        _refuse(operation, 'operation is not advertised by any admitted provider')
+        _refuse(operation, f'{operation}@{version} is not advertised by any admitted provider')
     return row
 
 
@@ -357,7 +384,7 @@ def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
     provider = edit['provider']
     choice = choices.get(provider)
     if choice is None:
-        _refuse(provider, f'is not an admitted provider of {OPERATION}@{OPERATION_VERSION}; '
+        _refuse(provider, f'is not an admitted provider of {entry["operation"]}@{entry["version"]}; '
                           f'choose one of {sorted(choices)}')
     if edit['component'] not in choice['components']:
         _refuse(f"{edit['input_id']}.{edit['component']}",
@@ -367,7 +394,7 @@ def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
     except jsonschema.ValidationError as exc:
         _refuse(f"{edit['input_id']}.{edit['component']}", f'value is invalid: {exc.message}')
     resolved = _require_occurrence(tag_bindings, edit['input_id'], edit['component'], edit.get('branch'))
-    binding = {'operation': OPERATION, 'version': OPERATION_VERSION,
+    binding = {'operation': entry['operation'], 'version': entry['version'],
                'provider': provider, 'digest': choice['digest']}
     values = [{**({'branch': edit['branch']} if 'branch' in edit else {}),
                'input_id': edit['input_id'], 'component': edit['component'], 'value': edit['value']}]
