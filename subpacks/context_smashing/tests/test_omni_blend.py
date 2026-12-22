@@ -121,6 +121,41 @@ def test_cpu_observation_reproduces():
     assert all(value == pytest.approx(3.0) for value in values(ref_latent(mixed)))
 
 
+def pooled(conditioning):
+    return conditioning[0][1]["pooled_output"]
+
+
+def test_pooled_output_interpolates_directly_with_unequal_tokens():
+    """Upstream interpolates pooled outputs directly (``reference_blend.py:57-65``).
+
+    A's and B's context token counts differ while their pooled outputs share a
+    width, so the pooled feature axis is mixed as-is: it is never resized to A's
+    token count. Endpoints select A or B; the midpoint is the elementwise mean.
+    """
+    a, b = condition(2.0, 10.0, 4), condition(6.0, 30.0, 7)
+    a[0][1]["pooled_output"] = Tensor((1, 5), [0.0, 1.0, 2.0, 3.0, 4.0])
+    b[0][1]["pooled_output"] = Tensor((1, 5), [4.0, 6.0, 8.0, 10.0, 12.0])
+    assert a[0][0].shape[1] != b[0][0].shape[1]
+    for context_mix, expected in ((0.0, [0.0, 1.0, 2.0, 3.0, 4.0]),
+                                  (0.5, [2.0, 3.5, 5.0, 6.5, 8.0]),
+                                  (1.0, [4.0, 6.0, 8.0, 10.0, 12.0])):
+        mixed, _ = blend(a, b, context_mix, 0.5)
+        assert pooled(mixed).shape == (1, 5)
+        assert values(pooled(mixed)) == pytest.approx(expected)
+
+
+def test_pooled_output_requires_both_inputs():
+    """Upstream drops ``pooled_output`` unless both inputs carry it."""
+    a, b = condition(2.0, 10.0), condition(6.0, 30.0)
+    a[0][1]["pooled_output"] = Tensor((1, 5), [1.0] * 5)
+    mixed, _ = blend(a, b, 0.5, 0.5)
+    assert "pooled_output" not in mixed[0][1]
+    a, b = condition(2.0, 10.0), condition(6.0, 30.0)
+    b[0][1]["pooled_output"] = Tensor((1, 5), [1.0] * 5)
+    mixed, _ = blend(a, b, 0.5, 0.5)
+    assert "pooled_output" not in mixed[0][1]
+
+
 # --------------------------------------------------------------------------- curves
 
 def test_curve_shapes_and_controls():
