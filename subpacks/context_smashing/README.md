@@ -29,6 +29,18 @@ be exercised on a plain CPU host.
   declared parameter ranges, the input/output contract and the `mix_report`
   surface. `admit_omni_reference_blend()` returns the staged provider's refusal
   verbatim; `require_independent_handles()` captures the old single-handle refusal.
+- `omni_pair.py` — card RS1.4: branch-qualified placement keys
+  `(branch, input_id, component)`, per-branch encoder-output identities, the
+  ordered A/B pair and the `A, B -> one reducer -> guides` plan SM-16 builds.
+  The pair replaces the early prompt/reference combine; it never consumes its
+  result. Swapping A/B swaps roles only; repeated media and identical local port
+  names stay distinct targets. Duplicate outputs, ambiguous IDs and joined or
+  multi-entry inputs are refused. The host adopts the same key: when a job
+  declares `branches`, `generation/stages.py` emits one `tag_bindings` and
+  `occurrence_bindings` row set per branch, and
+  `providers.reference_contract.occurrence_index` keys
+  `(branch, input_id, component)`; resolving without a branch is refused as
+  ambiguous.
 - `tests/test_omni_blend.py` — the focused proof.
 - `NOTICE` — upstream attribution.
 
