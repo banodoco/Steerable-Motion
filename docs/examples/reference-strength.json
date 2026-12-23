@@ -22,7 +22,7 @@
     "operation": "reference.strength",
     "provider": "ramp.strength",
     "request_id": "edit-9",
-    "selection_revision": "ef38e3d43bbe",
+    "selection_revision": "11c2ddd0256c",
     "shot_occurrence": "shot-7",
     "value": 0.65,
     "version": 1
@@ -32,7 +32,7 @@
     "attempt": "attempt-1",
     "digest": "be158cd107a2",
     "provider": "ramp.strength",
-    "request_digest": "f6314dcef3dd",
+    "request_digest": "4cbc547e9b62",
     "values": [
       {
         "component": "image",
@@ -59,26 +59,26 @@
   },
   "operation": "reference.strength",
   "preview": {
-    "digest": "be158cd107a2",
+    "revision": "91859564067e",
     "provider": "ramp.strength",
-    "request_digest": "f6314dcef3dd",
-    "revision": "108e01941f73",
+    "digest": "be158cd107a2",
     "values": [
       {
-        "component": "image",
         "input_id": "street",
-        "port": "ref_images.ref_image_1",
+        "component": "image",
         "slot": "<Picture 2>",
+        "port": "ref_images.ref_image_1",
         "value": 0.65
       }
-    ]
+    ],
+    "request_digest": "4cbc547e9b62"
   },
   "receipt": {
-    "applied": true,
+    "request_digest": "4cbc547e9b62",
     "attempt": "attempt-1",
-    "digest": "be158cd107a2",
     "provider": "ramp.strength",
-    "request_digest": "f6314dcef3dd",
+    "digest": "be158cd107a2",
+    "applied": true,
     "values": [
       {
         "component": "image",
@@ -128,18 +128,20 @@
   ],
   "revision": "12ab34cd56ef",
   "saved": {
+    "revision": "91859564067e",
     "binding": {
-      "digest": "be158cd107a2",
       "operation": "reference.strength",
+      "version": 1,
       "provider": "ramp.strength",
-      "version": 1
+      "digest": "be158cd107a2"
     },
-    "revision": "108e01941f73",
     "values": [
       {
-        "component": "image",
         "input_id": "street",
-        "value": 0.65
+        "component": "image",
+        "value": 0.65,
+        "occurrence": "occ-street",
+        "port": "ref_images.ref_image_1"
       }
     ]
   },
@@ -148,7 +150,7 @@
     "minimum": 0,
     "type": "number"
   },
-  "selection_revision": "ef38e3d43bbe",
+  "selection_revision": "11c2ddd0256c",
   "shot": {
     "inputs": [
       {
