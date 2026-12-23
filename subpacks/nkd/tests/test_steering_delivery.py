@@ -211,6 +211,26 @@ class InstalledSteeringDelivery(unittest.TestCase):
         limits = thaw(self.snapshot.document["capabilities"][RACK_KIND])["limits"]
         self.assertIn("not admitted as worker custom-node sources", limits["reason"])
 
+    def test_dial_library_point_is_the_host_identity(self):
+        # Fix #4: the staged loader names the host library point, not the retired
+        # h3_av pack, and keeps no alias for it.
+        host = yaml.safe_load((ROOT / "pack.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(host["id"], "steerable_motion")
+        self.assertTrue((ROOT / "extensions/points/library.yaml").is_file())
+        point = f"{host['id']}.library"
+        self.assertEqual(self.contract["typed_loader"]["library_point"], point)
+        self.assertEqual(point, "steerable_motion.library")
+        retired = "h3_av" + ".library"  # split so this scanner's own source stays clean
+        for pack in ("nkd", "dials"):
+            for path in sorted((ROOT / "subpacks" / pack).rglob("*")):
+                if path.is_file() and path.suffix in {".json", ".yaml", ".yml", ".py", ".md"}:
+                    self.assertNotIn(retired, path.read_text(encoding="utf-8"), str(path))
+        # Selection is the admitted library identity, never a model-folder filename.
+        self.assertEqual(self.contract["typed_loader"]["selection_fields"],
+                         ["contribution", "entry"])
+        self.assertEqual(self.rack_raw["parameters_schema"]["properties"]["dial_asset"]["required"],
+                         ["contribution", "entry"])
+
     def test_disabled_capability_refuses_the_job(self):
         with self.assertRaisesRegex(ValueError, f"{RACK_KIND} and job: capability is unavailable"):
             assemble_snapshot(LIMITS, [self.nkd, self.rack], used_kinds=[RACK_KIND],
