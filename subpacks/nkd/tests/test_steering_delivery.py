@@ -164,6 +164,33 @@ class InstalledSteeringDelivery(unittest.TestCase):
                          [{"input": "dial_0", "strength": 1}])
         self.assertEqual(set(lowering["inputs"]), {"model", "rack", "dials.dial_0", "curve_audio"})
 
+    def test_loader_declares_the_admitted_node_schema(self):
+        # The staged loader's own ComfyUI node schema, read from source without importing the
+        # engine, so the admitted class, its single DIAL output and its managed input are pinned
+        # here and not only in the frozen contract.
+        module = ast.parse(LOADER.read_text(encoding="utf-8"))
+        cls = next(node for node in module.body
+                   if isinstance(node, ast.ClassDef) and node.name == DIAL_LOADER)
+        assigned = {stmt.targets[0].id: stmt.value for stmt in cls.body
+                    if isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name)}
+        self.assertEqual(ast.literal_eval(assigned["RETURN_TYPES"]), ("DIAL",))
+        self.assertEqual(ast.literal_eval(assigned["RETURN_NAMES"]), ("dial",))
+        self.assertEqual(ast.literal_eval(assigned["FUNCTION"]), "load")
+        self.assertEqual(ast.literal_eval(assigned["CATEGORY"]), "Astrid/Dials")
+        inputs = next(node for node in cls.body
+                      if isinstance(node, ast.FunctionDef) and node.name == "INPUT_TYPES")
+        self.assertEqual(ast.literal_eval(inputs.body[0].value),
+                         {"required": {"file": ("STRING", {"forceInput": True})}})
+        mappings = next(stmt.value for stmt in module.body
+                        if isinstance(stmt, ast.Assign)
+                        and getattr(stmt.targets[0], "id", None) == "NODE_CLASS_MAPPINGS")
+        self.assertEqual([key.value for key in mappings.keys], [DIAL_LOADER])
+        # The source schema agrees with the admitted loader contract the rack lowering binds.
+        typed = self.contract["typed_loader"]
+        self.assertEqual(typed["class"], DIAL_LOADER)
+        self.assertEqual(typed["input"], {"name": "file", "type": "STRING"})
+        self.assertEqual(typed["output"], {"name": "dial", "type": "DIAL"})
+
     def test_rack_declares_each_node_class_once(self):
         classes = [name for row in self.rack_raw["nodes"] for name in row["classes"]]
         self.assertEqual(classes, [DIAL_LOADER, RACK_NODE])
