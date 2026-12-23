@@ -118,3 +118,5 @@ resources:
   path: h3/generation.py
 - kind: implementation
   path: h3/timing.py
+- kind: implementation
+  path: h3/timing_fixture.py

@@ -1,0 +1,360 @@
+"""MOD-4 focused proof: the Steerable Motion timing consumer fixtures.
+
+Plan 149 *Composable signals and modulation*, card **MOD-4** ("Prove timing with
+two consumers", route X). The Agent half is the deterministic colour consumer
+(``tests/packs/rendering/test_audio_reactive_colour.py`` in ``astrid-agent``); this
+file is the Steerable Motion half, and it is the focused selector the card names:
+
+    python -m pytest -q tests/packs/steerable_motion/test_timing_fixtures.py
+
+It proves the V1 slice on this side of the join — 48 kHz kicks at samples 3,000,
+8,000 and 17,000 placed on the H3 grid, where 17,000 is frame 8.5 and
+``event_assignment: floor`` puts it in H3 group 2 while rounding half up would
+reach group 3 — together with the cases the card and the RS1 evidence bar name:
+
+* T04 placement, group lineage, and the join with the colour consumer's frames;
+* T33 a one-to-many canvas-to-sampled map refused by name before any sampling,
+  beside a well-formed one-to-one map that is accepted (and HP-4's hold, the
+  declared form of that map: the held frames read one value, the event keeps its
+  identity, and neither padding nor the window context creates a beat);
+* T11 120 visible frames to 124 sampled frames with an explicit padding policy;
+* T12 two events in one output group: declared collision behaviour with lineage
+  and no cue shifted for a later group;
+* T23 two blend fields with an ordered A/B swap: one reducer, distinct
+  identities and a correct report;
+* the four named authority refusals with their codes and one remedy each, plus
+  the admitted constant-frame-rate rehearsal curve that claims no onset accuracy;
+* the reducer read from the consumer's own target descriptor and never inferred
+  from the signal or silently defaulted, and byte-identical output for identical
+  inputs.
+
+Host facts are read from the pack's own modules — ``h3.generation.still_chunk``
+for the H3 1,4,4,4,4 grouping and ``h3.timing.smallest_h3_run_at_least`` for the
+native run — so the fixtures never re-derive a host arrangement. Nothing here is
+installed, reads media, calls a model or touches a GPU.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+import unittest
+from dataclasses import replace
+from fractions import Fraction
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from h3 import timing_fixture as tf  # noqa: E402
+from h3.generation import still_chunk  # noqa: E402
+from h3.timing import H3_FPS, smallest_h3_run_at_least  # noqa: E402
+
+# --- The V1 slice -----------------------------------------------------------
+RATE = 48000
+COLOUR_FPS = 48
+KICKS = (tf.TimingEvent("k1", 3000, 1.0),
+         tf.TimingEvent("k2", 8000, 0.4),
+         tf.TimingEvent("k3", 17000, 1.0))
+COLOUR_FRAMES = (3, 8, 17)
+
+
+def host_groups(sampled: int) -> tuple[tuple[int, ...], ...]:
+    """The host's own H3 1,4,4,4,4 grouping of ``sampled`` frames."""
+
+    groups: list[tuple[int, ...]] = []
+    frame = 0
+    while frame < sampled:
+        first, stop = still_chunk(frame)
+        groups.append(tuple(range(first, min(stop, sampled))))
+        frame = stop
+    return tuple(groups)
+
+
+def linear_map(canvas: int, sampled: int | None = None, *, padding: str = "none") -> tf.TimeMap:
+    """A well-formed one-to-one host map, optionally with its native trim tail."""
+
+    length = canvas if sampled is None else sampled
+    return tf.TimeMap(length=length, time_map=tuple(range(length)),
+                      arrangement="native", groups=host_groups(length),
+                      visible=canvas, padding=padding)
+
+
+def declaration(**overrides) -> tf.TimingDeclaration:
+    fields = {"id": "kick_events_v1", "kind": "events", "quantity": "kick_onset",
+              "time_authority": tf.DECODED_AUDIO, "observation_resolution": RATE}
+    return tf.TimingDeclaration(**{**fields, **overrides})
+
+
+def target(reduction: str = "mean", *, lowering: str = "scalar_per_h3_group") -> tf.TimingTarget:
+    return tf.TimingTarget(name="dials.value@1", reduction=reduction, lowering=lowering)
+
+
+def clock(**overrides) -> tf.TimingClock:
+    fields = {"canvas_fps": H3_FPS, "sampled_fps": H3_FPS}
+    return tf.TimingClock(**{**fields, **overrides})
+
+
+def project(events=KICKS, *, decl=None, tgt=None, clk=None, frame_map=None) -> tf.TimingProjection:
+    return tf.project_timing(
+        declaration() if decl is None else decl,
+        events,
+        target=target() if tgt is None else tgt,
+        clock=clock() if clk is None else clk,
+        frame_map=linear_map(24) if frame_map is None else frame_map,
+    )
+
+
+def canvas_of(tick: int, *, clk=None) -> int:
+    """The canvas frame a tick lands on, recomputed here from the declared clock."""
+
+    value = Fraction(tick) * (clock() if clk is None else clk).canvas_fps \
+        * (clock() if clk is None else clk).speed / RATE
+    return value.numerator // value.denominator
+
+
+class V1SliceTests(unittest.TestCase):
+    """T04: the V1 slice, its group lineage and the join with the colour grid."""
+
+    def test_v1_slice_places_the_kicks_in_h3_groups_1_1_and_2(self):
+        projection = project()
+        self.assertEqual([(cell.cell, cell.lineage) for cell in projection.fired()],
+                         [(1, ("k1", "k2")), (2, ("k3",))])
+        self.assertEqual(projection.cell(1).sampled_frames, (1, 2, 3, 4))
+        self.assertEqual(projection.cell(2).sampled_frames, (5, 6, 7, 8))
+
+    def test_sample_17000_is_frame_8_5_and_floor_reaches_group_2_where_half_up_reaches_3(self):
+        self.assertEqual(Fraction(17000, RATE) * H3_FPS, Fraction(17, 2))
+        self.assertEqual(canvas_of(17000), 8)
+        half_up = project(KICKS, decl=declaration(event_assignment="half_up"))
+        self.assertEqual([(cell.cell, cell.lineage) for cell in half_up.fired()],
+                         [(1, ("k1", "k2")), (3, ("k3",))])
+
+    def test_the_colour_consumer_frames_join_the_h3_grid(self):
+        # The colour consumer changes frames 3, 8 and 17 at 48 fps; on the 24 fps
+        # H3 grid the same ticks are 1.5, 4 and 8.5, so they reach H3 groups 1, 1
+        # and 2 — the same groups the timing consumer fires.
+        joined = [math.floor(Fraction(colour, COLOUR_FPS) * H3_FPS) for colour in COLOUR_FRAMES]
+        self.assertEqual(joined, [1, 4, 8])
+        frame_map = linear_map(24)
+        self.assertEqual([frame_map.cell_of(frame) for frame in joined], [1, 1, 2])
+        self.assertEqual([cell.cell for cell in project().fired()], [1, 2])
+
+    def test_the_grouping_and_the_native_run_come_from_the_host_modules(self):
+        self.assertEqual(host_groups(24)[:3], ((0,), (1, 2, 3, 4), (5, 6, 7, 8)))
+        self.assertEqual(len(host_groups(124)), 37)
+        self.assertEqual(smallest_h3_run_at_least(120), 124)
+
+
+class AuthorityRefusalTests(unittest.TestCase):
+    """Refuse on the declared authority, never on the producer's type."""
+
+    def test_named_authorities_are_refused_by_name_with_one_remedy(self):
+        for authority, code in (("optical_flow", tf.OPTICAL_FLOW_TIME_AUTHORITY),
+                               ("midi", tf.MIDI_TIME_AUTHORITY),
+                               ("vfr_video_frames", tf.VFR_TIME_AUTHORITY),
+                               ("live_osc", tf.LIVE_OSC_TIME_AUTHORITY)):
+            with self.subTest(authority=authority):
+                with self.assertRaises(tf.TimingRefusal) as caught:
+                    project(decl=declaration(time_authority=authority))
+                self.assertEqual(caught.exception.code, code)
+                self.assertIn(authority, caught.exception.controls)
+                self.assertTrue(caught.exception.remedy)
+        self.assertEqual(len(set(tf.NAMED_TIME_AUTHORITY_REFUSALS.values())), 4)
+
+    def test_an_authority_outside_the_admitted_set_is_refused_by_name(self):
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            project(decl=declaration(time_authority="generated_time_beats"))
+        self.assertEqual(caught.exception.code, tf.UNKNOWN_TIME_AUTHORITY)
+        self.assertIn("generated_time_beats", caught.exception.controls)
+        self.assertIn(tf.DECODED_AUDIO, caught.exception.remedy)
+        self.assertEqual(tf.validate_time_authority(tf.DECODED_AUDIO), tf.EXACT_SYNC)
+        self.assertEqual(tf.validate_time_authority(tf.CFR_VIDEO_FRAMES),
+                         tf.MOVEMENT_CURVE_NO_ONSET_CLAIM)
+
+    def test_the_refusal_keys_on_the_declared_authority_not_the_producer_type(self):
+        # One producer (an events signal) under three declarations: exact sync,
+        # admitted without an onset claim, and refused by name.
+        self.assertEqual(project().admission, tf.EXACT_SYNC)
+        self.assertEqual(project(KICKS, decl=declaration(kind="curve")).admission, tf.EXACT_SYNC)
+        movement = project(KICKS, decl=declaration(time_authority=tf.CFR_VIDEO_FRAMES))
+        self.assertEqual(movement.admission, tf.MOVEMENT_CURVE_NO_ONSET_CLAIM)
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            project(KICKS, decl=declaration(time_authority="optical_flow"))
+        self.assertEqual(caught.exception.code, tf.OPTICAL_FLOW_TIME_AUTHORITY)
+
+    def test_cfr_rehearsal_curve_is_admitted_without_an_onset_claim(self):
+        movement = project(KICKS, decl=declaration(kind="curve",
+                                                   time_authority=tf.CFR_VIDEO_FRAMES))
+        self.assertEqual(movement.lowering, "scalar_per_h3_group")
+        self.assertEqual(movement.admission, tf.MOVEMENT_CURVE_NO_ONSET_CLAIM)
+        self.assertFalse(movement.onset_accuracy_claimed)
+        self.assertTrue(project().onset_accuracy_claimed)
+
+    def test_v1_needs_a_constant_positive_speed_and_a_single_pass(self):
+        for bad, code in ((dict(constant_speed=False), tf.NON_CONSTANT_SPEED),
+                          (dict(speed=Fraction(0)), tf.NON_CONSTANT_SPEED),
+                          (dict(speed=Fraction(-2)), tf.NON_CONSTANT_SPEED),
+                          (dict(passes=2), tf.MULTIPLE_PASSES)):
+            with self.subTest(**bad):
+                with self.assertRaises(tf.TimingRefusal) as caught:
+                    clock(**bad)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_a_constant_speed_other_than_one_scales_the_placement(self):
+        frame_map = linear_map(24)
+        slow = project(KICKS, clk=clock(speed=Fraction(1, 2)), frame_map=frame_map)
+        fast = project(KICKS, clk=clock(speed=Fraction(2)), frame_map=frame_map)
+        self.assertEqual(canvas_of(17000, clk=clock(speed=Fraction(1, 2))), 4)
+        self.assertEqual(canvas_of(17000, clk=clock(speed=Fraction(2))), 17)
+        self.assertEqual([(cell.cell, cell.lineage) for cell in slow.fired()],
+                         [(0, ("k1",)), (1, ("k2", "k3"))])
+        self.assertEqual([(cell.cell, cell.lineage) for cell in fast.fired()],
+                         [(1, ("k1",)), (2, ("k2",)), (5, ("k3",))])
+
+
+class FrameMapTests(unittest.TestCase):
+    """T33 and T11: the host supplies the map, and a repeat must be declared."""
+
+    def test_one_to_many_canvas_to_sampled_map_is_refused_before_any_sampling(self):
+        held = tf.TimeMap(length=4, time_map=(0, 1, 1, 2), arrangement="hold",
+                          groups=host_groups(4), visible=3)
+        with patch.object(tf, "reduce_values", side_effect=AssertionError("sampled")):
+            with self.assertRaises(tf.TimingRefusal) as caught:
+                project(KICKS, frame_map=held)
+        self.assertEqual(caught.exception.code, tf.ONE_TO_MANY_FRAME_MAP)
+        self.assertIn("canvas_frame=1", caught.exception.controls)
+        self.assertTrue(caught.exception.remedy)
+
+    def test_a_declared_hold_reads_one_value_and_recovers_a_one_to_one_map(self):
+        held = tf.TimeMap(length=4, time_map=(0, 1, 1, 2), arrangement="hold",
+                          groups=host_groups(4), visible=3, holds=(2,))
+        self.assertEqual(held.readings(), (0, 1, 3))
+        event = tf.TimingEvent("a", 2000, 0.5)
+        projection = tf.project_timing(declaration(), [event], target=target("peak"),
+                                       clock=clock(), frame_map=held)
+        self.assertEqual(held.reading_for(1), 1)
+        self.assertEqual([(cell.cell, cell.lineage, cell.value) for cell in projection.fired()],
+                         [(1, ("a",), 0.5)])
+        self.assertEqual(projection.cell(0).value, 0.0)
+        self.assertTrue(projection.cell(0).carried)
+
+    def test_a_well_formed_one_to_one_map_is_accepted(self):
+        projection = project(frame_map=linear_map(24))
+        self.assertEqual([cell.cell for cell in projection.cells], list(range(8)))
+        self.assertEqual(projection.cell(1).lineage, ("k1", "k2"))
+        self.assertEqual(projection.cell(2).lineage, ("k3",))
+        self.assertEqual([cell.lineage for cell in projection.cells if cell.carried],
+                         [()] * 6)
+
+    def test_a_malformed_map_is_refused_by_name(self):
+        malformed = (replace(linear_map(24), length=3),
+                     replace(linear_map(24), arrangement=""),
+                     replace(linear_map(24), time_map=(0, -1) + tuple(range(2, 24))),
+                     tf.TimeMap(length=2, time_map=(0, 2), arrangement="native",
+                                groups=((0,), (1,)), visible=3))
+        for frame_map in malformed:
+            with self.subTest(frame_map=frame_map):
+                with self.assertRaises(tf.TimingRefusal) as caught:
+                    project(frame_map=frame_map)
+                self.assertEqual(caught.exception.code, tf.MALFORMED_FRAME_MAP)
+
+    def test_an_undeclared_padding_tail_is_refused_by_name(self):
+        visible, sampled = 120, smallest_h3_run_at_least(120)
+        declared = tf.TimeMap(length=sampled, time_map=tuple(range(sampled)),
+                              arrangement="continuation", groups=host_groups(sampled),
+                              visible=visible, padding="trim_tail")
+        self.assertEqual(declared.length - declared.visible_frames, 4)
+        self.assertEqual([cell.lineage for cell in project(frame_map=declared).fired()],
+                         [("k1", "k2"), ("k3",)])
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            project(frame_map=replace(declared, padding="none"))
+        self.assertEqual(caught.exception.code, tf.UNDECLARED_PADDING_POLICY)
+
+    def test_every_visible_frame_is_swept_and_a_group_is_never_ambiguous(self):
+        sampled = smallest_h3_run_at_least(120)
+        frame_map = tf.TimeMap(length=sampled, time_map=tuple(range(sampled)),
+                               arrangement="continuation", groups=host_groups(sampled),
+                               visible=120, padding="trim_tail")
+        self.assertEqual(sorted(frame_map.readings()), list(range(frame_map.visible_frames)))
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            project(events=[tf.TimingEvent("x", 500, 1.0)],
+                    frame_map=replace(frame_map, groups=frame_map.groups + ((0,),)))
+        self.assertEqual(caught.exception.code, tf.AMBIGUOUS_GROUPING)
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            project(events=[tf.TimingEvent("x", 500, 1.0)],
+                    frame_map=replace(frame_map, groups=frame_map.groups[:-1]))
+        self.assertEqual(caught.exception.code, tf.MALFORMED_GROUPING)
+
+
+class ReducerTests(unittest.TestCase):
+    """T12 and T23: collisions keep lineage, and the target owns the reducer."""
+
+    COLLIDING = (tf.TimingEvent("e2", 20999, 0.75), tf.TimingEvent("e1", 20000, 0.25))
+    LATER = tf.TimingEvent("e3", 30000, 1.0)
+
+    def test_two_events_in_one_group_keep_lineage_in_tick_order(self):
+        projection = project(self.COLLIDING, tgt=target("mean"))
+        cell = projection.cell(3)
+        self.assertEqual((canvas_of(20000), canvas_of(20999)), (10, 10))
+        self.assertEqual(cell.lineage, ("e1", "e2"))
+        self.assertEqual(cell.value, 0.5)
+        self.assertEqual([row.value for row in self.COLLIDING], [0.75, 0.25])
+
+    def test_a_collision_never_shifts_a_later_group_or_defers_a_cue(self):
+        alone = project((self.LATER,))
+        both = project(self.COLLIDING + (self.LATER,))
+        self.assertEqual(canvas_of(30000), 15)
+        self.assertEqual([(cell.cell, cell.lineage, cell.value) for cell in both.fired()],
+                         [(3, ("e1", "e2"), 0.5), (4, ("e3",), 1.0)])
+        self.assertEqual((alone.cell(4).lineage, alone.cell(4).value),
+                         (both.cell(4).lineage, both.cell(4).value))
+        self.assertEqual([cell.cell for cell in alone.fired()], [4])
+
+    def test_the_reducer_is_supplied_by_the_target_descriptor(self):
+        values = {reduction: project(self.COLLIDING, tgt=target(reduction)).cell(3).value
+                  for reduction in tf.REDUCERS}
+        self.assertEqual(values, {"peak": 0.75, "mean": 0.5, "center": 0.25})
+        self.assertEqual(project(self.COLLIDING, tgt=target("peak")).reduction, "peak")
+
+    def test_the_reducer_is_never_inferred_from_the_signal(self):
+        baseline = project(self.COLLIDING, tgt=target("mean"))
+        other = declaration(quantity="snare_onset", kind="curve")
+        self.assertEqual(project(self.COLLIDING, decl=other, tgt=target("mean")).to_json(),
+                         baseline.to_json())
+        self.assertNotEqual(project(self.COLLIDING, tgt=target("peak")).to_json(),
+                            baseline.to_json())
+
+    def test_the_reducer_is_required_and_never_defaulted(self):
+        with self.assertRaises(TypeError):
+            tf.TimingTarget(name="dials.value@1", lowering="scalar_per_h3_group")
+        base = {"name": "dials.value@1", "reduction": "mean", "lowering": "scalar_per_h3_group"}
+        for bad, code in ((dict(reduction="loudest"), tf.UNKNOWN_REDUCER),
+                          (dict(lowering="scalar_per_token"), tf.UNKNOWN_LOWERING_PRESET),
+                          (dict(name=""), tf.MALFORMED_DECLARATION)):
+            with self.subTest(**bad):
+                with self.assertRaises(tf.TimingRefusal) as caught:
+                    tf.TimingTarget(**{**base, **bad})
+                self.assertEqual(caught.exception.code, code)
+
+    def test_two_blend_fields_swap_order_under_one_reducer(self):
+        swapped = (tf.TimingEvent("b", 20000, 0.75), tf.TimingEvent("a", 20999, 0.25))
+        report = project(self.COLLIDING, tgt=target("center"))
+        other = project(swapped, tgt=target("center"))
+        self.assertEqual((report.reduction, other.reduction), ("center", "center"))
+        self.assertEqual(report.to_dict()["cells"][3]["lineage"], ["e1", "e2"])
+        self.assertEqual(other.to_dict()["cells"][3]["lineage"], ["b", "a"])
+        self.assertEqual(report.to_dict()["cells"][3]["value"], 0.25)
+        self.assertEqual(other.to_dict()["cells"][3]["value"], 0.75)
+
+    def test_the_projection_is_byte_identical_for_the_same_inputs(self):
+        first, second = project(self.COLLIDING), project(self.COLLIDING)
+        self.assertEqual(first.to_json(), second.to_json())
+        self.assertEqual(first.digest(), second.digest())
+        self.assertNotEqual(first.digest(), project(self.COLLIDING, tgt=target("peak")).digest())
+
+
+if __name__ == "__main__":  # pragma: no cover - the card runs pytest
+    unittest.main()
