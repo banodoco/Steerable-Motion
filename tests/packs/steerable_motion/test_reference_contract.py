@@ -111,10 +111,14 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_the_image_only_operation_edits_independently(self):
         frozen = example()
+        cutout_revision = rc.discover(self.snapshot, {
+            "host": "steerable_motion", "entry": "h3", "operation": "reference.cutout",
+            "version": 1, "shot_occurrence": "shot-7", "input_id": "actor",
+            "component": "image"})['selection_revision']
         saved = rc.apply_edit(self.snapshot, {
             "shot_occurrence": "shot-7", "input_id": "actor", "component": "image",
             "operation": "reference.cutout", "version": 1, "provider": "imagecut.cutout",
-            "selection_revision": frozen['selection_revision'], "value": 0.4,
+            "selection_revision": cutout_revision, "value": 0.4,
             "expected_revision": frozen['revision'], "request_id": "edit-cutout"},
             revision=frozen['revision'], tag_bindings=bindings_from(frozen))
         # The saved binding names the operation that was edited, not the strength.
@@ -474,14 +478,16 @@ class SharedCallerReplayTests(unittest.TestCase):
 
     def test_edit_then_recheck_pins_the_saved_binding(self):
         answer = self.ask(self.two)
-        edit = dict(self.frozen['edit'], selection_revision=answer['selection_revision'])
+        # The edit carries the offered-selection identity `discover` returns; the
+        # preview/recheck identity is the query- and group-bound one `preflight`
+        # returns. `apply_edit` checks the first, `recheck_selection` the second.
+        edit = dict(self.frozen['edit'])
         saved = rc.apply_edit(self.two, edit, revision=self.frozen['revision'], tag_bindings=self.bindings)
-        # The selection the edit carries is part of what was saved.
-        stale_edit = dict(edit, selection_revision=self.frozen['selection_revision'])
-        self.assertNotEqual(saved['revision'],
-                            rc.apply_edit(self.two, stale_edit, revision=self.frozen['revision'],
-                                          tag_bindings=self.bindings)['revision'])
-        selection = rc.selection_from_edit(edit, saved['binding'])
+        # A forged selection identity is refused before anything is saved.
+        with self.assertRaises(rc.ReferenceContractError):
+            rc.apply_edit(self.two, dict(edit, selection_revision='0' * 12),
+                          revision=self.frozen['revision'], tag_bindings=self.bindings)
+        selection = self.select(answer, 'ramp.strength')
         self.assertEqual(selection['selection_revision'], answer['selection_revision'])
         self.assertEqual(selection['digest'], self.frozen['digests']['ramp.strength'])
         self.assertEqual(selection['host'], 'steerable_motion')
@@ -662,8 +668,7 @@ class SelectionRecomputeTests(unittest.TestCase):
         self.assertIn('no longer matches', message)
 
     def test_a_changed_admitted_inventory_is_refused(self):
-        narrowed = snapshot_of(load_provider('ramp-strength.yaml'),
-                               load_provider('alternate-strength.yaml'))
+        narrowed = snapshot_of(load_provider('ramp-strength.yaml'))
         message = self.refused(narrowed, self.edit(),
                                revision=self.frozen['revision'], tag_bindings=self.bindings)
         self.assertIn('no longer matches', message)
@@ -735,10 +740,9 @@ class SelectionRecomputeTests(unittest.TestCase):
                               tag_bindings=self.bindings)
         self.assertEqual(saved['revision'], self.frozen['saved']['revision'])
         self.assertNotEqual(saved['revision'], self.frozen['selection_revision'])
-        two = snapshot_of(load_provider('ramp-strength.yaml'),
-                          load_provider('alternate-strength.yaml'))
-        revision = rc.discover(two, self.query())['selection_revision']
-        other = rc.apply_edit(two, self.edit(selection_revision=revision),
+        one = snapshot_of(load_provider('ramp-strength.yaml'))
+        revision = rc.discover(one, self.query())['selection_revision']
+        other = rc.apply_edit(one, self.edit(selection_revision=revision),
                               revision=self.frozen['revision'], tag_bindings=self.bindings)
         self.assertNotEqual(other['revision'], saved['revision'])
 
