@@ -618,7 +618,7 @@ def _resolved_job(intent: H3Request, resolved: H3Request, assets: list[dict[str,
         prompt = sorted(segments, key=lambda row: row["interval"][0])
     try:
         _validate_output_prefix(value["media"], value.get("duration"),
-                                required=intent._pending_output_check or "lead_in" in value.get("output", {}))
+                                required=intent.pending_output_check or "lead_in" in value.get("output", {}))
     except H3RequestError as exc:
         raise PreparationError(str(exc)) from exc
     prefix_conflict = continuation_prefix_conflict(
@@ -1957,7 +1957,7 @@ def prepare_request(
             )
             from .request_v2 import _validate_output_prefix
             _validate_output_prefix(request.value["media"], request.value.get("duration"),
-                                    required=original_request._pending_output_check
+                                    required=original_request.pending_output_check
                                     or "lead_in" in request.value.get("output", {}))
         except H3RequestError as exc:
             raise PreparationError(str(exc)) from exc

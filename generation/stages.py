@@ -448,7 +448,7 @@ def compile_stages(request: H3Request, files: Mapping[str, Any], destination: Pa
 
     # Check the supplied bytes before even a matching cached digest can
     # authorize temporary staging. Preparation rechecks the staged bytes.
-    if request._pending_output_check:
+    if request.pending_output_check:
         prepare_request(request, asset_map=files, out_dir=destination, frozen_source=frozen_source,
                         _output_check_only=True)
 
