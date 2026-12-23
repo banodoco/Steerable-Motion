@@ -1,5 +1,9 @@
-id: nkd.event_curve
 api: 1
+version: "0.1.0"
+status: experimental
+summary: Event Curve audio guide from the pinned NKD node
+example: See docs/SKILL.md#availability.
+effects: none
 sockets: []
 nodes:
 - repository: https://github.com/Nekodificador/ComfyUI-NKD-Basic-Tools.git

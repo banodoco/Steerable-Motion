@@ -155,7 +155,7 @@
     },
     "status": "source_only_unprovisioned",
     "managed_input": "CS-17 verified extensionless digest-prefixed engine-input member",
-    "library_point": "h3_av.library",
+    "library_point": "steerable_motion.library",
     "asset_type": "DIAL",
     "selection_fields": [
       "contribution",
