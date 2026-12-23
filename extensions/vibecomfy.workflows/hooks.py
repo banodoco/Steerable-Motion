@@ -263,7 +263,7 @@ def build(inputs, files, out, *, engine=None, check_runtime=False, publish_sourc
         options["publish_source"] = publish_source
     # With no supplied directory _state_dir itself allocates temporary
     # storage. Otherwise compile_stages gates the first materialization.
-    if not out and request._pending_output_check:
+    if not out and request.pending_output_check:
         from generation import prepare as _prepare
 
         _prepare.prepare_request(request, asset_map=asset_map, frozen_source=frozen_source,
