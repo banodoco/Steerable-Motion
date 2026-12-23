@@ -664,7 +664,11 @@ def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
 
 def project_preview(saved: Mapping[str, Any],
                     tag_bindings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Resolve saved occurrences to their verified ports before any commit."""
+    """Resolve saved occurrences to their verified ports before any commit.
+
+    This is the caller's expected projection of one execution, not evidence
+    that anything ran; only ``confirm_receipt`` reads execution evidence.
+    """
     if not isinstance(saved, Mapping) or not isinstance(saved.get('binding'), Mapping):
         _refuse('preview', 'a saved binding is required')
     binding = saved['binding']
@@ -681,9 +685,23 @@ def project_preview(saved: Mapping[str, Any],
     return preview
 
 
+# Execution evidence: what an executor observed for one attempt. Every field is
+# read there; none is derived from the caller's expected projection.
+_EXECUTION_FIELDS = frozenset({'request_digest', 'attempt', 'provider', 'digest', 'values'})
+
+
 def confirm_receipt(snapshot: Any, preview: Mapping[str, Any],
-                    tag_bindings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Confirm an applied preview against the current binding, refusing drift."""
+                    tag_bindings: Sequence[Mapping[str, Any]], execution: Any = None, *,
+                    attempt: Any = None) -> dict[str, Any]:
+    """Confirm one execution's evidence against the caller's expected projection.
+
+    ``preview`` is what the caller expected an execution to apply and
+    ``execution`` is what the executor of the current ``attempt`` observed.
+    Neither is derived from the other. The receipt is ``applied`` only when the
+    evidence names the previewed request, that attempt, the admitted provider
+    and exactly the previewed effective rows with their values; whatever is
+    missing or different is refused, never filled from the preview.
+    """
     document = _document(snapshot)
     entry = _operation_row(document, OPERATION, OPERATION_VERSION)
     choices = {choice['provider']: choice for choice in entry['choices']}
@@ -693,17 +711,56 @@ def confirm_receipt(snapshot: Any, preview: Mapping[str, Any],
     if preview.get('digest') != choice['digest']:
         _refuse(preview.get('provider'),
                 f"implementation digest drifted from {preview.get('digest')!r} to {choice['digest']!r}; re-preview")
-    values = []
+    expected = {}
     for row in preview.get('values', ()):
         resolved = _require_occurrence(tag_bindings, row['input_id'], row['component'], row.get('branch'))
         if resolved['port'] != row['port'] or resolved['slot'] != row['slot']:
             _refuse(f"{row['input_id']}.{row['component']}",
                     'resolved port changed since preview; re-author the placement')
-        values.append({**({'branch': row['branch']} if 'branch' in row else {}),
-                       'input_id': row['input_id'], 'component': row['component'],
-                       'slot': row['slot'], 'port': row['port'], 'value': row['value']})
-    return {'request_digest': preview.get('request_digest'), 'provider': preview['provider'],
-            'digest': preview['digest'], 'applied': True, 'values': values}
+        expected[(row.get('branch'), row['input_id'], row['component'])] = row
+    if not isinstance(execution, Mapping):
+        _refuse('receipt', 'missing execution evidence; an unexecuted preview is not an applied edit')
+    if set(execution) != _EXECUTION_FIELDS:
+        _refuse('execution', f'must hold exactly {sorted(_EXECUTION_FIELDS)}')
+    if execution['request_digest'] != preview.get('request_digest'):
+        _refuse('execution', f"ran request {execution['request_digest']!r}, "
+                             f"not the previewed request {preview.get('request_digest')!r}")
+    if not isinstance(attempt, str) or not attempt.strip():
+        _refuse('receipt', 'the current attempt is required to confirm execution evidence')
+    if execution['attempt'] != attempt:
+        _refuse(f"attempt {execution['attempt']!r}",
+                f'is not the current attempt {attempt!r}; evidence from a prior attempt cannot confirm this one')
+    if (execution['provider'], execution['digest']) != (preview['provider'], preview['digest']):
+        _refuse('execution', f"ran {execution['provider']} at digest {execution['digest']!r}, "
+                             f"not the previewed {preview['provider']} at {preview['digest']!r}")
+    rows = execution['values']
+    if not isinstance(rows, (list, tuple)):
+        _refuse('execution', 'values must be an array of effective rows')
+    if not rows:
+        _refuse('execution', 'reports no effective rows; the previewed rows were not applied')
+    observed = {}
+    for row in rows:
+        if not isinstance(row, Mapping) or not {'input_id', 'component'} <= set(row):
+            _refuse('execution', f'effective row {row!r} does not name its input and component')
+        key = (row.get('branch'), row['input_id'], row['component'])
+        if key in observed:
+            _refuse('execution', f'reports {row["input_id"]}.{row["component"]} twice')
+        observed[key] = row
+    for key, row in expected.items():
+        if key not in observed:
+            _refuse('execution', f'did not report the previewed row {row["input_id"]}.{row["component"]}')
+        if observed[key].get('value') != row['value']:
+            _refuse(f"{row['input_id']}.{row['component']}",
+                    f"applied value {observed[key].get('value')!r}, not the previewed {row['value']!r}")
+        if _canonical(_plain(observed[key])) != _canonical(_plain(row)):
+            _refuse(f"{row['input_id']}.{row['component']}",
+                    f'effective row {_plain(observed[key])!r} differs from the previewed {row!r}')
+    for key in observed:
+        if key not in expected:
+            _refuse('execution', f'applied {key[1]}.{key[2]}, which the preview did not include')
+    return {'request_digest': execution['request_digest'], 'attempt': attempt,
+            'provider': execution['provider'], 'digest': execution['digest'],
+            'applied': True, 'values': [_plain(row) for row in rows]}
 
 
 def _main(argv: Sequence[str]) -> int:

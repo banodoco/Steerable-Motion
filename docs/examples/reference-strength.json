@@ -1,4 +1,5 @@
 {
+  "attempt": "attempt-1",
   "choices": [
     "alternate.strength",
     "ramp.strength"
@@ -27,6 +28,21 @@
     "version": 1
   },
   "entry": "h3",
+  "execution": {
+    "attempt": "attempt-1",
+    "digest": "be158cd107a2",
+    "provider": "ramp.strength",
+    "request_digest": "f6314dcef3dd",
+    "values": [
+      {
+        "component": "image",
+        "input_id": "street",
+        "port": "ref_images.ref_image_1",
+        "slot": "<Picture 2>",
+        "value": 0.65
+      }
+    ]
+  },
   "host": "steerable_motion",
   "image_operation": {
     "choices": [
@@ -59,6 +75,7 @@
   },
   "receipt": {
     "applied": true,
+    "attempt": "attempt-1",
     "digest": "be158cd107a2",
     "provider": "ramp.strength",
     "request_digest": "f6314dcef3dd",
