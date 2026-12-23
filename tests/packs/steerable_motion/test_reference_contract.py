@@ -242,7 +242,8 @@ class ExpectedRevisionEditTests(unittest.TestCase):
         self.assertEqual(preview, self.frozen['preview'])
         self.assertEqual(preview['values'][0]['slot'], '<Picture 2>')
         self.assertEqual(preview['values'][0]['port'], 'ref_images.ref_image_1')
-        self.assertEqual(rc.confirm_receipt(self.snapshot, preview, self.bindings),
+        self.assertEqual(rc.confirm_receipt(self.snapshot, preview, self.bindings,
+                                            self.frozen['execution'], attempt=self.frozen['attempt']),
                          self.frozen['receipt'])
 
     def test_stale_expected_revision_is_refused(self):
@@ -308,7 +309,8 @@ class ExpectedRevisionEditTests(unittest.TestCase):
         saved = rc.apply_edit(self.snapshot, self.edit(), revision=self.frozen['revision'],
                               tag_bindings=self.bindings)
         self.assertEqual(rc.confirm_receipt(self.snapshot, rc.project_preview(saved, self.bindings),
-                                            self.bindings)['applied'], True)
+                                            self.bindings, self.frozen['execution'],
+                                            attempt=self.frozen['attempt'])['applied'], True)
         self.assertEqual([row['value'] for row in saved['values']], [self.frozen['edit']['value']])
 
 
