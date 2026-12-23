@@ -22,6 +22,11 @@ reach group 3 — together with the cases the card and the RS1 evidence bar name
   and no cue shifted for a later group;
 * T23 two blend fields with an ordered A/B swap: one reducer, distinct
   identities and a correct report;
+* RS1.3 a cell's coefficient is the target's reduction over the cell's own
+  sampled frames: a momentary unit pulse reads ``peak`` 1.0 and ``mean`` 0.25, a
+  later cell with no event reads its own 0.0 rather than the pulse carried
+  forward, and ``center`` reads the sampled frame nearest the middle of the cell,
+  the tie going to the earlier of the two middle frames;
 * the four named authority refusals with their codes and one remedy each, plus
   the admitted constant-frame-rate rehearsal curve that claims no onset accuracy;
 * the reducer read from the consumer's own target descriptor and never inferred
@@ -300,7 +305,12 @@ class ReducerTests(unittest.TestCase):
         cell = projection.cell(3)
         self.assertEqual((canvas_of(20000), canvas_of(20999)), (10, 10))
         self.assertEqual(cell.lineage, ("e1", "e2"))
-        self.assertEqual(cell.value, 0.5)
+        # The collision rule gives the single frame both events land on one value
+        # (0.25 and 0.75 reduce to 0.5), and the cell then reduces over its own
+        # four sampled frames (9, 10, 11, 12), two of which are silent.
+        self.assertEqual(cell.sampled_frames, (9, 10, 11, 12))
+        self.assertEqual(cell.value, tf.reduce_values([0.0, 0.5, 0.0, 0.0], "mean"))
+        self.assertEqual(cell.value, 0.125)
         self.assertEqual([row.value for row in self.COLLIDING], [0.75, 0.25])
 
     def test_a_collision_never_shifts_a_later_group_or_defers_a_cue(self):
@@ -308,7 +318,7 @@ class ReducerTests(unittest.TestCase):
         both = project(self.COLLIDING + (self.LATER,))
         self.assertEqual(canvas_of(30000), 15)
         self.assertEqual([(cell.cell, cell.lineage, cell.value) for cell in both.fired()],
-                         [(3, ("e1", "e2"), 0.5), (4, ("e3",), 1.0)])
+                         [(3, ("e1", "e2"), 0.125), (4, ("e3",), 0.25)])
         self.assertEqual((alone.cell(4).lineage, alone.cell(4).value),
                          (both.cell(4).lineage, both.cell(4).value))
         self.assertEqual([cell.cell for cell in alone.fired()], [4])
@@ -316,7 +326,7 @@ class ReducerTests(unittest.TestCase):
     def test_the_reducer_is_supplied_by_the_target_descriptor(self):
         values = {reduction: project(self.COLLIDING, tgt=target(reduction)).cell(3).value
                   for reduction in tf.REDUCERS}
-        self.assertEqual(values, {"peak": 0.75, "mean": 0.5, "center": 0.25})
+        self.assertEqual(values, {"peak": 0.75, "mean": 0.125, "center": 0.25})
         self.assertEqual(project(self.COLLIDING, tgt=target("peak")).reduction, "peak")
 
     def test_the_reducer_is_never_inferred_from_the_signal(self):
@@ -354,6 +364,62 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(first.to_json(), second.to_json())
         self.assertEqual(first.digest(), second.digest())
         self.assertNotEqual(first.digest(), project(self.COLLIDING, tgt=target("peak")).digest())
+
+
+class SampledFrameReductionTests(unittest.TestCase):
+    """RS1.3: a cell reduces over its own sampled frames, never over its events."""
+
+    PULSE = (tf.TimingEvent("pulse", 17000, 1.0),)
+
+    def test_a_unit_pulse_reads_peak_1_and_mean_a_quarter_of_its_four_frame_group(self):
+        # Sample 17,000 of 48 kHz is H3 frame 8.5, so `floor` puts it on H3 frame
+        # 8 and in group 2, whose four sampled frames are (5, 6, 7, 8): one frame
+        # fires and three are silent. The old reduction read the pulse itself, so
+        # every reducer read 1.0; the frame reduction reads the cell.
+        self.assertEqual(project(self.PULSE, tgt=target("peak")).cell(2).sampled_frames,
+                         (5, 6, 7, 8))
+        self.assertEqual(project(self.PULSE, tgt=target("peak")).cell(2).value, 1.0)
+        self.assertEqual(project(self.PULSE, tgt=target("mean")).cell(2).value, 0.25)
+
+    def test_a_later_group_with_no_event_reads_its_own_zero_frames_not_a_carried_pulse(self):
+        mean = project(self.PULSE, tgt=target("mean"))
+        peak = project(self.PULSE, tgt=target("peak"))
+        self.assertEqual([cell.cell for cell in mean.fired()], [2])
+        self.assertEqual((mean.cell(2).value, mean.cell(3).value), (0.25, 0.0))
+        self.assertEqual((peak.cell(2).value, peak.cell(3).value), (1.0, 0.0))
+        later = mean.cell(3)
+        self.assertEqual(later.sampled_frames, (9, 10, 11, 12))
+        self.assertEqual(later.lineage, ())
+        self.assertTrue(later.carried)
+
+    def test_the_reduction_input_is_one_value_per_sampled_frame_of_the_cell(self):
+        # The V1 slice's group 1 is frames (1, 2, 3, 4): k1 fires frame 1, k2
+        # fires frame 4, and frames 2 and 3 are silent. The Agent colour consumer
+        # builds this same list for the same cell (`signal_colour._cell_values`),
+        # which is the agreement RS1.3 asks for between the two consumers.
+        projection = project()
+        self.assertEqual(projection.cell(1).sampled_frames, (1, 2, 3, 4))
+        self.assertEqual(projection.cell(1).value,
+                         tf.reduce_values([1.0, 0.0, 0.0, 0.4], "mean"))
+        self.assertEqual(projection.cell(1).value, 0.35)
+        self.assertEqual(project(tgt=target("peak")).cell(1).value, 1.0)
+        self.assertEqual(project(tgt=target("center")).cell(1).value, 0.0)
+
+    def test_center_reads_the_frame_nearest_the_middle_and_ties_to_the_earlier_one(self):
+        # An odd cell has one middle frame; an even cell has none, so `center`
+        # takes the earlier of its two middle frames. It reads a sampled frame's
+        # value, never a position in the event list.
+        self.assertEqual(tf.reduce_values([0.1, 0.2, 0.3], "center"), 0.2)
+        self.assertEqual(tf.reduce_values([0.1, 0.2, 0.3, 0.4], "center"), 0.2)
+        self.assertEqual(tf.reduce_values([0.0, 0.4, 0.1, 0.0], "center"), 0.4)
+        self.assertEqual(tf.reduce_values([0.1, 0.2, 0.3, 0.4, 0.5], "center"), 0.3)
+        # The V1 slice's four-frame group 1 has no event on its earlier middle
+        # frame (frame 2), so `center` reads 0.0 rather than frame 4's 0.4.
+        self.assertEqual(project(tgt=target("center")).cell(1).value, 0.0)
+        self.assertEqual(project(ReducerTests.COLLIDING, tgt=target("center")).cell(3).value,
+                         0.25)
+        self.assertEqual(project(ReducerTests.COLLIDING, tgt=target("peak")).cell(3).value,
+                         0.75)
 
 
 if __name__ == "__main__":  # pragma: no cover - the card runs pytest

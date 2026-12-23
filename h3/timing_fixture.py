@@ -70,9 +70,22 @@ grid the declared ``canvas_fps`` names — 24 for MiniMax H3 — with exact rati
 arithmetic, so 17,000 of 48 kHz is frame 8.5 and ``event_assignment: floor``
 places it on H3 frame 8 and in H3 group 2. The *colour* grid the Agent consumer
 drives is 48 fps; the test cross-checks the join (colour frame 17 is H3 frame
-8.5) rather than duplicating that consumer's own placement. Cells with no event
-of their own carry the previous coefficient, and the pre-first-event coefficient
-is the caller's declared constant strength.
+8.5) rather than duplicating that consumer's own placement.
+
+Reduction over a cell's sampled frames
+--------------------------------------
+A cell's coefficient is the target's ``reduction`` over the cell's **own sampled
+frames**: one value per frame of ``frame_map.groups[cell]`` in sampled-frame
+order, the event's value where one lands and ``initial_value`` where none does.
+A momentary unit pulse on one frame of a four-frame cell therefore reads
+``peak == 1.0`` and ``mean == 0.25`` rather than 1.0 for every reducer, and a
+later cell with no event of its own reduces over its own zero frames — 0.0,
+never the pulse carried forward. Two events on one sampled frame are themselves
+reduced with the target's reducer, so that frame contributes exactly one value
+and keeps both lineages. ``center`` is the value at the sampled frame nearest the
+middle of the cell; an even count has no single middle frame, so the tie breaks
+to the **earlier** of the two middle frames. The Agent colour consumer
+(``signal_colour.py``) reduces over the same per-frame list for the same cell.
 """
 
 from __future__ import annotations
@@ -531,14 +544,21 @@ class TimingTarget:
 
 
 def reduce_values(values: Sequence[float], reduction: str) -> float:
-    """Reduce one cell's values in tick order with the target's reduction."""
+    """Reduce one cell's per-sampled-frame values in sampled-frame order.
+
+    ``values`` is exactly one coefficient per sampled frame of the cell, in
+    sampled-frame order — ``initial_value`` where no event lands — so ``peak``
+    reads the loudest frame, ``mean`` spreads a pulse over the cell's frame
+    count, and ``center`` reads the frame nearest the middle of the cell.
+    """
 
     if reduction == "peak":
         return max(values)
     if reduction == "mean":
         return sum(values) / len(values)
-    # [MOD-4 proposes] `center` is the lower-middle value in tick order, so the
-    # order is observable and 149-RS1 can accept or reject the choice.
+    # `center` is the value at the sampled frame nearest the middle of the cell.
+    # An odd count has one middle frame; an even count has none, so the tie breaks
+    # to the earlier of the two middle frames: `center` reads frames, never events.
     return values[(len(values) - 1) // 2]
 
 
@@ -558,7 +578,12 @@ class CellValue:
 
     @property
     def carried(self) -> bool:
-        """Whether the cell held its previous coefficient instead of firing."""
+        """Whether the cell fired no event.
+
+        Its coefficient is the declared ``initial_value`` reduced over the cell's
+        own sampled frames, never a neighbouring cell's coefficient carried
+        forward.
+        """
 
         return not self.lineage
 
@@ -651,19 +676,31 @@ def project_timing(
     for event in sorted(events, key=lambda row: (row.at, row.id)):
         canvas = _canvas_frame(declaration, clock, event.at)
         sampled = frame_map.reading_for(canvas)
-        cell = frame_map.cell_of(sampled)
-        placed.setdefault(cell, []).append(event)
+        placed.setdefault(sampled, []).append(event)
 
     cells: list[CellValue] = []
-    carried = float(initial_value)
     for cell, group in enumerate(frame_map.groups):
-        rows = placed.get(cell, [])
-        if rows:
-            carried = reduce_values([float(row.value) for row in rows], target.reduction)
-            lineage = tuple(row.id for row in rows)
-        else:
-            lineage = ()
-        cells.append(CellValue(cell=cell, sampled_frames=group, value=carried, lineage=lineage))
+        per_frame: list[float] = []
+        lineage: list[str] = []
+        for sampled in group:
+            rows = placed.get(sampled, [])
+            if rows:
+                # Collision rule: the events on one sampled frame are reduced with
+                # the target's reducer, so the frame contributes exactly one value.
+                per_frame.append(
+                    reduce_values([float(row.value) for row in rows], target.reduction)
+                )
+                lineage.extend(row.id for row in rows)
+            else:
+                per_frame.append(float(initial_value))
+        cells.append(
+            CellValue(
+                cell=cell,
+                sampled_frames=group,
+                value=reduce_values(per_frame, target.reduction),
+                lineage=tuple(lineage),
+            )
+        )
 
     return TimingProjection(
         target=target.name,
