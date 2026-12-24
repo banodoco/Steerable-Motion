@@ -1,0 +1,134 @@
+api: 1
+version: "0.1.0"
+status: experimental
+summary: Optional wrapper for Kent's projected motion LoRA (CPU contract witness).
+example: See docs/SKILL.md#the-projected-envelope.
+effects: none
+sockets:
+- model
+nodes:
+- repository: https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git
+  commit: e5d518a8c27c945ec2995fa76873b1f7055cfe99
+  classes:
+  - H3ExperimentsAudioEnvelopeLoRA
+ports:
+  model: MODEL
+  MODEL: MODEL
+  envelope: FLOAT
+parameters_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    lora:
+      type: string
+      minLength: 1
+      description: Managed motion/style LoRA to pulse (Kent's lora_name).
+    base_strength:
+      type: number
+      default: 0.35
+      description: LoRA strength between beats (envelope = 0).
+    peak_strength:
+      type: number
+      default: 1.25
+      description: LoRA strength on peak hits (envelope = 1).
+    gamma:
+      type: number
+      default: 1.5
+    decay_frames:
+      type: integer
+      default: 4
+    start_sigma:
+      type: number
+      default: 1.0
+    end_sigma:
+      type: number
+      default: 0.75
+clocks: {}
+footprint:
+  writes:
+  - surface: wrapper:diffusion_model/h3_motion_envelope
+    mode: chain
+    scope: global
+  requirements: []
+  refuses: []
+  cost: 0
+  node_classes:
+  - H3ExperimentsAudioEnvelopeLoRA
+dependencies: []
+models:
+- id: fl2v_turbo_8step
+  repository: Comfy-Org/MiniMax-H3
+  revision: e5eb578a89295337b8ff433a035929ce0279e0b6
+  path: loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
+  sha256: 2339acdf19bfe123f46b971ea35d367a84adb85de43627e1eceafa5a5b2b111e
+capabilities:
+  motion.envelope:
+    family: Process
+    shared_fields: {}
+    params:
+      envelope:
+        type: object
+      lora:
+        type: string
+        minLength: 1
+    limits:
+      reason: >-
+        Optional wrapper: a CPU contract witness only. The pinned Kent node is not
+        admitted as a worker custom-node source, and the published example is FL2VA
+        while the selected Ref2VA route is unproven; selection must fail the
+        maintained host source-pin check before graph execution or claim.
+      scope: >-
+        One constant static-bias application over the clip; the same static asset
+        applied twice is refused by name. Kent's token-output bypass stays outside
+        the projected coefficient path.
+      footprint_status: Source-predicted model wrapper surface; unmeasured.
+      supports:
+        reducer: peak
+        preset: constant_only
+        published_route: fl2va
+        selected_route: ref2va
+    conflicts: []
+    node_requirements: []
+    status: unavailable
+    source_kind: node_schema
+    source_ref: >-
+      https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment/blob/e5d518a8c27c945ec2995fa76873b1f7055cfe99/sampling/audio_lora.py#L349-L400
+    footprint:
+      writes: []
+      requirements: []
+      refuses: []
+      cost: 0
+lowerings:
+- id: envelope
+  socket: model
+  anchor: after_shift
+  node:
+    repository: https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git
+    commit: e5d518a8c27c945ec2995fa76873b1f7055cfe99
+    class: H3ExperimentsAudioEnvelopeLoRA
+  inputs:
+    model:
+      source: model
+    envelope:
+      projection:
+        signal: kick_events_v1
+        follow: song
+        preset: constant_only
+        output: scalar
+  outputs:
+  - MODEL
+  output: MODEL
+actions: []
+intent:
+  line: Pulse a motion LoRA with a projected envelope, held constant over the clip.
+  choose_when: >-
+    A shot already carries a projected motion signal and should bias one motion LoRA
+    once, without re-analysing music.
+  gives_up: >-
+    No music re-analysis, no per-step counting and no live motion-response claim
+    before a qualified receipt; the published example is FL2VA and the selected
+    Ref2VA route is unproven.
+templates:
+- motion:envelope
+- docs/SKILL.md
+skill_section: docs/SKILL.md#the-projected-envelope

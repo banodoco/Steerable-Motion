@@ -1,0 +1,54 @@
+{
+  "schema_version": 3,
+  "pack_api": "2.3",
+  "id": "motion",
+  "name": "Motion envelope",
+  "version": "0.1.0",
+  "status": "experimental",
+  "visibility": "visible",
+  "domain": "generation",
+  "stability": "experimental",
+  "support": "project",
+  "description": "Optional wrapper for Kent's projected motion LoRA: carry the published audio-envelope onto the selected Ref2VA route without reanalysing music, as a constant static bias applied once over the clip.",
+  "keywords": [
+    "h3",
+    "motion",
+    "lora",
+    "envelope",
+    "steering",
+    "comfyui"
+  ],
+  "permissions": [],
+  "dependencies": {
+    "packs": [
+      "steerable_motion"
+    ]
+  },
+  "agent": {
+    "purpose": "Declare the pinned Kent motion-LoRA worker node and its projected envelope for the selected Ref2VA route.",
+    "do_not_use_for": "Reanalysing music, double-counting a static asset, per-step call counting, or claiming live motion response before a qualified receipt.",
+    "normal_entrypoints": []
+  },
+  "documentation": {
+    "kind": "skill",
+    "path": "docs/SKILL.md"
+  },
+  "resources": [
+    {
+      "kind": "profile",
+      "path": "node-source.json"
+    },
+    {
+      "kind": "implementation",
+      "path": "motion_envelope.py"
+    },
+    {
+      "kind": "documentation",
+      "path": "docs/SKILL.md"
+    },
+    {
+      "kind": "extension",
+      "path": "extensions/steerable_motion.provider/motion.yaml"
+    }
+  ]
+}
