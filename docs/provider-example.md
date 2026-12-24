@@ -94,7 +94,8 @@ Providers of one operation must declare the identical value schema; a
 disagreement is refused at admission rather than resolved per client. A provider
 that addresses only some components is still admitted and is offered only for
 the components it names, so a pack can add an image-only control without a host
-change.
+change. A target that is not compiled per media port, such as a camera rig,
+omits `components`.
 
 Validate a declaration with
 `providers.reference_contract.validate_occurrence_declaration`, or from the
@@ -111,3 +112,28 @@ saved choice, preview and receipt - is published at
 `docs/examples/reference-strength.json`, and the frozen discovery and
 expected-revision fixtures live under
 `tests/packs/steerable_motion/fixtures/`.
+
+## Projection-sourced inputs
+
+A lowering input may take a projected signal instead of a literal:
+
+```yaml
+amount:
+  projection:
+    signal: kick_events_v1
+    follow: song          # or  pinned: <64-hex source digest>
+    preset: scalar_per_frame
+    output: scalar        # scalar | string | asset (asset also needs asset_type)
+```
+
+The host runs the projection and supplies its result in
+`ProviderInputs.projections`, keyed `<provider id>.<lowering id>.<port>`, with
+exactly `signal`, `preset`, `source_digest`, `handle` and `value`. Admission
+refuses, by name, a result for another signal or preset, a source that differs
+from the followed occurrence or the pin, and a value the port cannot carry. The
+sealed snapshot keeps the value, the result handle as a reference, and the
+resolved seed and mask digest; a replay reads those and projects nothing again.
+
+An `asset` result is kept as a managed input. It cannot yet be wired into a
+graph, because the projection source declares no pinned loader, so compile
+refuses it.
