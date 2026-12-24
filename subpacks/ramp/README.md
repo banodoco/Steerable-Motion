@@ -1,6 +1,7 @@
 # RAMP subpack (`subpacks/ramp`)
 
-Plan 140 · card **SM-4** · companion of the `steerable_motion` host.
+Plan 140 · cards **SM-4** (CPU fixture) and **SM-6** (strict pack and pinned
+adapter) · companion of the `steerable_motion` host.
 
 The subpack stages **RAMP — Reference Attention Mass Partitioning** as a
 removable companion of the `steerable_motion` host. RAMP sets the share of
@@ -10,9 +11,11 @@ by splitting attention into groups of keys and merging them through their
 log-sum-exp, so a reference ramps from absent at `0.0` to bit-identical stock at
 `1.0`.
 
-This directory currently carries the **CPU fixture and its focused proof**, not
-a worker. Nothing here imports `torch` or `comfy`, so the operation's contract
-can be exercised on a plain CPU host.
+This directory carries the **CPU fixture and its focused proof** (`ramp_paths.py`,
+`tests/test_ramp_paths.py`) and the **strict pack and adapter** (`pack.yaml`,
+`extensions/steerable_motion.provider/strength.yaml`, `ramp_adapter.py`,
+`docs/`, `node-source.json`). Nothing here imports `torch` or `comfy`, so the
+operation's contract can be exercised on a plain CPU host.
 
 ## Pins
 
@@ -35,7 +38,17 @@ can be exercised on a plain CPU host.
   (`attention_paths`, `run_paths`, `DISABLED`), the widened fallback arithmetic
   (`widened_bias`) and the wrapper's temporary-write discipline
   (`AnchorAttention.wrapper`).
-- `tests/test_ramp_paths.py` — the focused proof.
+- `tests/test_ramp_paths.py` — the CPU fixture proof.
+- `ramp_adapter.py` — the strict pack-owned adapter (SM-6).
+- `pack.yaml` — the pack manifest; depends on `steerable_motion`.
+- `extensions/steerable_motion.provider/strength.yaml` — the admitted
+  contribution: the one host operation `reference.strength@1` under the
+  qualified kind `ramp.strength`, the exclusive `optimized_attention_override`
+  surface and one `MODEL → MODEL` lowering at `before_sample`.
+- `node-source.json` — the independent node pin.
+- `docs/SKILL.md` — the skill; `docs/templates/ramp-reference-strength.md` — the
+  example.
+- `tests/test_ramp_adapter.py` — the adapter proof.
 - `NOTICE` — upstream attribution.
 
 ## Focused proof
@@ -43,25 +56,58 @@ can be exercised on a plain CPU host.
 From this directory:
 
 ```sh
-python -m pytest -q tests/test_ramp_paths.py
+python -m pytest -q tests/test_ramp_adapter.py tests/test_ramp_paths.py
 ```
 
-The proof covers the nine paths the card names: **neutral equivalence**, **four
-active anchors**, the **keyed wrapper**, **override**, **temporary block
-writes**, **restoration on exception**, a **missing slot**, the **widened math**
-(multiplier only), and **same-worker recovery**, plus the pinned layout helpers.
-It is fixture evidence only: no worker, no GPU and no upstream node import, and
-it claims no qualified generation. Forced-path cases (the fallback order and the
-session cache) are separated from observed hardware behavior, which SM-11 owns.
+`tests/test_ramp_paths.py` covers the nine paths SM-4 names: **neutral
+equivalence**, **four active anchors**, the **keyed wrapper**, **override**,
+**temporary block writes**, **restoration on exception**, a **missing slot**, the
+**widened math** (multiplier only), and **same-worker recovery**, plus the pinned
+layout helpers.
+
+`tests/test_ramp_adapter.py` exercises the strict adapter against the real
+pinned upstream math and the real node pin, through the host's own admission:
+the manifest matches its independent pin and owns the exclusive surface, the
+contribution admits as metadata only, a **second owner** of the exclusive surface
+is refused, and the pass enforces **expected groups**, **paths** and
+**coverage**. Negative calls cover a **missing span**, a **skipped block**, an
+**unexpected mask**, a **fallback**, a silent **`share`-to-`multiplier`**
+fallback and a **second apply** in one active pass.
+
+Both are fixture evidence only: no worker, no GPU and no upstream node import,
+and they claim no qualified generation. Forced-path cases (the fallback order and
+the session cache) are separated from observed hardware behavior, which SM-11
+owns.
 
 ## Scope
 
-Only RAMP's per-reference strength behavior is reproduced. The Spark-Attn block
-path, the patch/container integration and the ComfyUI node registration are
-worker concerns that SM-6 and the adapter own; they are deliberately absent
-here. Mask handling assumes a mask already resolved to `(frames, grid)` floats —
-the upstream 2-D area interpolation is not reproduced, as recorded in the module
-docstring.
+`ramp_paths.py` reproduces only RAMP's per-reference strength behavior. The
+Spark-Attn block path, the patch/container integration and the ComfyUI node
+registration are worker concerns the adapter owns; they are deliberately absent
+from the fixture. Mask handling assumes a mask already resolved to
+`(frames, grid)` floats — the upstream 2-D area interpolation is not reproduced,
+as recorded in the module docstring.
+
+## Strict pack and adapter (SM-6)
+
+`pack.yaml` installs RAMP as a removable companion that depends on
+`steerable_motion`; it installs nothing on discovery. The contribution
+`extensions/steerable_motion.provider/strength.yaml` publishes the one host
+operation `reference.strength@1` under the qualified kind `ramp.strength`,
+addresses the `image`, `video`, `audio` and `soundtrack` components, and declares
+the exclusive `wrapper:diffusion_model/optimized_attention_override` surface
+after the stock `ModelAttentionBackend`. `node-source.json` pins the node
+independently of the manifest, and the adapter refuses a contribution whose node
+pin, operation surface or `MODEL → MODEL` lowering disagrees with it.
+
+`ramp_adapter.py` is the pack-owned hook a worker calls once per sampling pass.
+It refuses rather than approximating: a **missing span** (a declared anchor whose
+reference group the conditioning does not carry), a **skipped block** (a pass
+that does not patch every diffusion double block), an **unexpected mask** (a mask
+not resolved to `(frames, grid)`), a **fallback** (no advertised attention path,
+or a silent fall to the widened form, which is `multiplier`-only), and a **second
+apply** in one active pass. It reports bounded evidence — the chosen path, group
+and column counts, covered keys, blocks and a digest — never a tensor dump.
 
 ## Contract for SM-6 and RS1
 

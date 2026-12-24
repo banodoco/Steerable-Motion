@@ -1,0 +1,53 @@
+{
+  "schema_version": 3,
+  "pack_api": "2.3",
+  "id": "ramp",
+  "name": "RAMP reference attention mass partitioning",
+  "version": "0.1.0",
+  "status": "experimental",
+  "visibility": "visible",
+  "domain": "generation",
+  "stability": "experimental",
+  "support": "project",
+  "description": "Optional RAMP companion for MiniMax H3: per-reference attention mass partitioning through the pinned WAS RAMP nodes, enforced by a strict pack-owned adapter.",
+  "keywords": [
+    "h3",
+    "steering",
+    "ramp",
+    "references",
+    "comfyui"
+  ],
+  "permissions": [],
+  "dependencies": {
+    "packs": [
+      "steerable_motion"
+    ]
+  },
+  "agent": {
+    "purpose": "Discover the pinned RAMP strength provider and its strict per-reference adapter.",
+    "do_not_use_for": "Installing unapproved nodes, widening the strength operation, or silently falling back between attention paths.",
+    "normal_entrypoints": []
+  },
+  "documentation": {
+    "kind": "skill",
+    "path": "docs/SKILL.md"
+  },
+  "resources": [
+    {
+      "kind": "profile",
+      "path": "node-source.json"
+    },
+    {
+      "kind": "implementation",
+      "path": "ramp_adapter.py"
+    },
+    {
+      "kind": "documentation",
+      "path": "docs/templates/ramp-reference-strength.md"
+    },
+    {
+      "kind": "extension",
+      "path": "extensions/steerable_motion.provider/strength.yaml"
+    }
+  ]
+}
