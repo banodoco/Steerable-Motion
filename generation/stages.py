@@ -348,6 +348,13 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
             from h3.generation import contribution_receipt_labels
             labels = contribution_receipt_labels(snapshot)
         view["contribution_receipt_labels"] = deepcopy(labels)
+        pair = assembly.get("pair")
+        if pair is not None:
+            # One report path: the admitted reducer's node and its one report output.
+            view["pair_join"] = {"provider": pair["provider"], "lowering": pair["lowering"],
+                                 "roles": {"A": pair["a"], "B": pair["b"]}, "node_id": pair["node_id"],
+                                 "report": ({"node_id": pair["node_id"], "output": pair["report"]}
+                                            if pair.get("report") else None)}
     return view
 
 

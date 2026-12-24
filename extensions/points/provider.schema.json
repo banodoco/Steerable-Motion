@@ -8,6 +8,7 @@
         "enum": [
           "actions",
           "conditioning",
+          "conditioning_pair",
           "model",
           "guider",
           "sampler_wrap",
@@ -905,6 +906,8 @@
               "enum": [
                 "model",
                 "conditioning",
+                "conditioning_a",
+                "conditioning_b",
                 "guider",
                 "sampler",
                 "latent",
@@ -959,11 +962,36 @@
         "socket": {
           "enum": [
             "conditioning",
+            "conditioning_pair",
             "model",
             "guider",
             "sampler_wrap",
             "loop"
           ]
+        },
+        "pair": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Only for conditioning_pair: the two distinct branch ids whose singleton encoder outputs feed the reducer as A and B. Swapping them swaps roles, never a target.",
+          "properties": {
+            "a": {
+              "type": "string",
+              "minLength": 1
+            },
+            "b": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ]
+        },
+        "report": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Only for conditioning_pair: the one STRING output that carries the reducer's applied report."
         },
         "node": {
           "type": "object",
