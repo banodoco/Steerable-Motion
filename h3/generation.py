@@ -1018,6 +1018,21 @@ def _ordered_socket_providers(document: Mapping[str, Any]) -> list[Mapping[str, 
     return result
 
 
+def _validate_pair_targets(label: str, pair: Mapping[str, Any], branches: tuple[Mapping[str, Any], ...]) -> None:
+    """A pair joins exactly the job's two Omni branches, each named by one declared id."""
+    ids = [row.get('id', f'branch-{index}') for index, row in enumerate(branches)]
+    for role in ('a', 'b'):
+        if ids.count(pair[role]) != 1:
+            raise ValueError(f"{label}: pair {role.upper()} target {pair[role]!r} is absent or ambiguous")
+    if len(ids) != 2:
+        raise ValueError(f"{label}: a pair join replaces the default join of exactly two branches, "
+                         f"not {len(ids)}")
+    for row in branches:
+        if row['encoder'] != 'Omni':
+            raise ValueError(f"{label}: branch {row.get('id')} encoder {row['encoder']!r} has no "
+                             f"reference slots to blend; use Omni")
+
+
 def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
                             frame_map: tuple[int, ...], arrangement: str,
                             kept_frames: tuple[int, ...] = (),
@@ -1074,6 +1089,8 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
         for record in fields.get('lowerings', ()):
             if record.get('branch') is not None and record['branch'] not in branch_ids:
                 raise ValueError(f"{owner}.{record['id']}: selected branch is absent")
+            if record['socket'] == 'conditioning_pair':
+                _validate_pair_targets(f"{owner}.{record['id']}", record['pair'], branches)
             if record['socket'] == 'loop':
                 validate_loop_time_map(fields['loop'], frame_map=frame_map,
                     arrangement=arrangement, path=f'{owner}.{record["id"]}')
@@ -1106,6 +1123,10 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
             lowerings.append({**record, 'provider': owner,
                 'node_id': f"socket_{owner.replace('_', '__').replace('.', '_')}_{record['id']}",
                 'inputs': resolved, 'ports': dict(fields['ports'])})
+            if record['socket'] == 'conditioning_pair':
+                assembly['pair'] = {'provider': owner, 'lowering': record['id'], 'a': record['pair']['a'],
+                                    'b': record['pair']['b'], 'node_id': lowerings[-1]['node_id'],
+                                    'output': record['output'], 'report': record.get('report')}
         for claim in fields.get('mask_claims', ()):
             if claim['during'] not in parameters:
                 raise ValueError(f"{owner}: missing mask time parameter {claim['during']}")
@@ -1127,7 +1148,8 @@ def _apply_socket_lowerings(assembly: Mapping[str, Any], socket: str, values: Ma
     from vibecomfy.templates import node
 
     result = dict(values)
-    output_key = {'conditioning': 'conditioning', 'sampler_wrap': 'sampler', 'loop': 'latent'}.get(socket, socket)
+    output_key = {'conditioning': 'conditioning', 'conditioning_pair': 'conditioning',
+                  'sampler_wrap': 'sampler', 'loop': 'latent'}.get(socket, socket)
     for row in assembly.get('lowerings', ()):
         if (row['socket'] != socket or row.get('anchor') != anchor or row.get('stage') != stage
                 or row.get('branch') is not None and row['branch'] != branch):
@@ -2121,10 +2143,21 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
             positives = [_apply_socket_lowerings(sockets, 'conditioning', {'conditioning': target.out('positive')},
                 stage='per_branch', branch=branch.get('id', f'branch-{index}'))['conditioning']
                 for index, (branch, target) in enumerate(zip(branches, targets, strict=True))]
-            positive = positives[0]
-            for index, next_positive in enumerate(positives[1:], 1):
-                positive = ConditioningCombine(conditioning_1=positive,
-                    conditioning_2=next_positive, _id=f"branch_join_{index}").out("CONDITIONING")
+            if "pair" in sockets:
+                # The admitted reducer replaces the default join; it reads the two
+                # per-branch handles and guides read only its one output.
+                by_branch = {branch.get("id", f"branch-{index}"): value
+                             for index, (branch, value) in enumerate(zip(branches, positives, strict=True))}
+                pair = sockets["pair"]
+                handles = {"conditioning_a": by_branch[pair["a"]], "conditioning_b": by_branch[pair["b"]]}
+                if handles["conditioning_a"] == handles["conditioning_b"]:
+                    raise ValueError("pair join: both roles resolve to one handle; the control would be ineffective")
+                positive = _apply_socket_lowerings(sockets, "conditioning_pair", handles)["conditioning"]
+            else:
+                positive = positives[0]
+                for index, next_positive in enumerate(positives[1:], 1):
+                    positive = ConditioningCombine(conditioning_1=positive,
+                        conditioning_2=next_positive, _id=f"branch_join_{index}").out("CONDITIONING")
             positive = _apply_socket_lowerings(sockets, 'conditioning', {'conditioning': positive}, stage='post_join')['conditioning']
             return {"target": targets[0], "positive": positive, "references": refs}
 

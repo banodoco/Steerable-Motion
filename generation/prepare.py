@@ -596,6 +596,7 @@ def _resolved_job(intent: H3Request, resolved: H3Request, assets: list[dict[str,
         resolve_time,
     )
     from .stages import stable_digest
+    from providers.contributions import pair_branches
 
     value = resolved.value
     stills = {row["occurrence"]: row for row in _still_holds(value)}
@@ -763,7 +764,7 @@ def _resolved_job(intent: H3Request, resolved: H3Request, assets: list[dict[str,
         model={"base": settings.get("model"), "adapters": [settings["adapter"]] if settings.get("adapter") else []},
         sampling={**{key: val for key, val in settings.items() if key not in {"model", "adapter"}}, "seed": pass_seed},
         passes=({"id": "pass-1"},),
-        branches=({"id": "omni", "encoder": "Omni"},)))
+        branches=pair_branches(provider_inputs) or ({"id": "omni", "encoder": "Omni"},)))
     # Keep historical no-guide jobs byte-compatible.
     job.pop("guides", None)
     if timed_guides:

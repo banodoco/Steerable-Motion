@@ -23,8 +23,8 @@ from referencing.exceptions import NoSuchResource, Unresolvable
 from providers.reference_contract import operation_index, validate_provider_occurrences
 
 API_VERSION = 1
-SOCKETS = ('actions', 'conditioning', 'model', 'guider', 'sampler_wrap', 'loop', 'media')
-EXCLUSIVE_SOCKETS = ('guider', 'loop')
+SOCKETS = ('actions', 'conditioning', 'conditioning_pair', 'model', 'guider', 'sampler_wrap', 'loop', 'media')
+EXCLUSIVE_SOCKETS = ('guider', 'loop', 'conditioning_pair')
 SURFACE = re.compile(r'^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+)$')
 QUALIFIED = re.compile(r'^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$')
 
@@ -157,12 +157,14 @@ def validate_pair_provenance(rows: Mapping[str, Any]) -> None:
                     raise ValueError(f'{kind}: model_failure pair requires observed evidence with run_reference and date') from None
 
 
-SOCKET_OUTPUTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING', 'guider': 'GUIDER',
-                  'sampler_wrap': 'SAMPLER', 'loop': 'LATENT'}
+SOCKET_OUTPUTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING', 'conditioning_pair': 'CONDITIONING',
+                  'guider': 'GUIDER', 'sampler_wrap': 'SAMPLER', 'loop': 'LATENT'}
 SOCKET_INPUTS = {'model': {'model'}, 'conditioning': {'conditioning'},
+                 'conditioning_pair': {'conditioning_a', 'conditioning_b'},
                  'guider': {'model', 'conditioning'}, 'sampler_wrap': {'sampler'},
                  'loop': {'guider', 'sampler', 'latent', 'sigmas', 'noise'}}
-COMPILER_PORTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING', 'guider': 'GUIDER',
+COMPILER_PORTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING',
+                  'conditioning_a': 'CONDITIONING', 'conditioning_b': 'CONDITIONING', 'guider': 'GUIDER',
                   'sampler': 'SAMPLER', 'latent': 'LATENT', 'sigmas': 'SIGMAS', 'noise': 'NOISE', 'length': 'INT'}
 
 
@@ -186,6 +188,31 @@ def validate_socket_value(value: Any, wire: str, label: str) -> None:
              or (wire == 'BOOLEAN' and type(value) is bool))
     if not valid:
         raise ValueError(f'{label}: literal value does not match {wire}; graph handles require a compiler source')
+
+
+def _validate_pair_record(label: str, row: Mapping[str, Any], ports: Mapping[str, str]) -> None:
+    """One reducer takes exactly A and B, each once, from two distinct named branches."""
+    pair = row.get('pair')
+    if (not isinstance(pair, Mapping) or set(pair) != {'a', 'b'}
+            or not all(isinstance(pair[key], str) and pair[key].strip() for key in ('a', 'b'))):
+        raise ValueError(f'{label}: conditioning_pair requires pair.a and pair.b branch ids')
+    if pair['a'] == pair['b']:
+        raise ValueError(f"{label}: duplicate pair target {pair['a']}; the pair needs two distinct branches")
+    sources = [binding['source'] for binding in row['inputs'].values() if 'source' in binding]
+    if len(row['inputs']) != 2 or sorted(sources) != ['conditioning_a', 'conditioning_b']:
+        raise ValueError(f'{label}: conditioning_pair binds conditioning_a and conditioning_b once each, on two ports')
+    report = row.get('report')
+    if report is not None and (report not in row['outputs'] or report == row['output']
+                               or ports[report] != 'STRING'):
+        raise ValueError(f'{label}: report must name one declared STRING output other than the joined conditioning')
+
+
+def pair_lowering(fields: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The one data-only pair reducer a provider declares, or ``None``."""
+    rows = [row for row in fields.get('lowerings', ()) if row['socket'] == 'conditioning_pair']
+    if len(rows) > 1:
+        raise ValueError('two conditioning_pair lowerings in one pass')
+    return rows[0] if rows else None
 
 
 def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
@@ -266,6 +293,10 @@ def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
                 raise ValueError(f'{label}: a branch selector requires per_branch conditioning')
         elif 'stage' in row or 'branch' in row:
             raise ValueError(f'{label}: only conditioning lowerings select a branch stage')
+        if socket == 'conditioning_pair':
+            _validate_pair_record(label, row, ports)
+        elif 'pair' in row or 'report' in row:
+            raise ValueError(f'{label}: only a conditioning_pair lowering names a pair or report')
     for claim in fields.get('mask_claims', ()):
         clock = fields.get('clocks', {}).get(claim['during'], {})
         if (claim['during'] not in parameters or clock.get('clock') != 'mask_time'
@@ -535,6 +566,24 @@ class ProviderInputs:
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, 'parameters', freeze(self.parameters or {}))
         object.__setattr__(self, 'libraries', tuple(freeze(row) for row in self.libraries))
+
+
+def pair_branches(inputs: Any) -> tuple[dict[str, str], ...] | None:
+    """The two Omni branches a selected pair reducer joins, in canonical order.
+
+    Branch order fixes the target identities (and which latent seeds the one
+    sampler), so it sorts by id and never by role: swapping A and B swaps roles only.
+    """
+    if not isinstance(inputs, ProviderInputs):
+        return None
+    rows = [row for provider in inputs.contributions if provider.id in inputs.selected
+            for row in [pair_lowering(provider.fields)] if row is not None]
+    if not rows:
+        return None
+    if len(rows) > 1:
+        raise ValueError('two conditioning_pair writers in one pass')
+    pair = rows[0]['pair']
+    return tuple({'id': name, 'encoder': 'Omni'} for name in sorted({pair['a'], pair['b']}))
 
 
 def host_provider_inputs(engine: Any) -> ProviderInputs:
