@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git",
+  "commit": "e5d518a8c27c945ec2995fa76873b1f7055cfe99",
+  "license": "MIT",
+  "license_url": "https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment/blob/e5d518a8c27c945ec2995fa76873b1f7055cfe99/LICENSE",
+  "object_info": {
+    "pack_slug": "ComfyUI-MiniMaxH3-Experiment",
+    "git_commit": "e5d518a8c27c945ec2995fa76873b1f7055cfe99",
+    "classes": [
+      "H3ExperimentsAudioEnvelopeLoRA"
+    ]
+  },
+  "envelope": {
+    "module": "sampling/audio_lora.py",
+    "reducer": "peak",
+    "profiled_lines": "349-400",
+    "reducer_lines": "170-188",
+    "published_route": "fl2va",
+    "selected_route": "ref2va"
+  }
+}

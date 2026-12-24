@@ -1,0 +1,19 @@
+Motion envelope subpack — upstream attribution
+=============================================
+
+The projected motion-LoRA envelope in `motion_envelope.py` reproduces the
+published arithmetic of the pinned node from:
+
+    ComfyUI-MiniMaxH3-Experiment
+    https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment
+    revision e5d518a8c27c945ec2995fa76873b1f7055cfe99
+    class H3ExperimentsAudioEnvelopeLoRA
+    sampling/audio_lora.py (envelope L349-L400, peak reducer L170-L188)
+
+    MIT License, Copyright (c) 2026 kentskooking
+
+This subpack ships no upstream node code. It reproduces the published envelope
+arithmetic on CPU and declares the pinned source above; only an admitted
+ComfyUI worker carrying that exact revision may run the node. The published
+example is FL2VA; the selected Ref2VA route is unproven until a live receipt
+records it. No live model, render or footprint measurement is claimed here.
