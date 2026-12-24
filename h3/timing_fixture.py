@@ -339,8 +339,8 @@ class TimingClock:
 
     Both frame rates are **exact rationals**, so ``24000/1001`` is expressible
     without a float approximation (RS1.5). ``speed`` is a positive rational
-    playback rate: a faster clip reaches a canvas frame sooner, so the placement
-    multiplies by it.
+    **divisor** shared with the colour consumer: at ``s`` one canvas frame spans
+    ``s`` units of the source's own time, so the placement divides by it (RS1.4).
     """
 
     canvas_fps: Fraction | int
@@ -723,11 +723,11 @@ def _canvas_frame(
     """Convert one declared tick to a canvas frame with exact rational arithmetic.
 
     The tick is on the signal's declared ``timebase`` rate — never on the
-    producer's ``observation_resolution`` — and ``speed`` is a positive playback
-    rate, so a faster clip reaches a canvas frame **sooner** and the placement
-    divides by it: the direction the colour consumer uses, so one sample lands on
-    one frame in both (RS1.4). Exact rational arithmetic throughout: a half frame
-    floors, it never rounds a millisecond.
+    producer's ``observation_resolution`` — and ``speed`` is a positive rational
+    divisor, so one canvas frame spans ``speed`` units of the source's own time and
+    the placement divides by it: the direction the colour consumer uses, so one
+    sample lands on one frame in both (RS1.4). Exact rational arithmetic throughout:
+    a half frame floors, it never rounds a millisecond.
     """
 
     value = (

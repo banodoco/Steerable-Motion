@@ -126,8 +126,8 @@ def project(events=KICKS, *, decl=None, tgt=None, clk=None, frame_map=None) -> t
 def canvas_of(tick: int, *, clk=None) -> int:
     """The canvas frame a tick lands on, recomputed here from the declared clock.
 
-    A faster clip reaches a canvas frame sooner, so the placement divides by the
-    speed — the same direction the colour consumer uses (RS1.4).
+    ``speed`` is the rational divisor one canvas frame spans, so the placement
+    divides by it — the same direction the colour consumer uses (RS1.4).
     """
 
     active = clock() if clk is None else clk
