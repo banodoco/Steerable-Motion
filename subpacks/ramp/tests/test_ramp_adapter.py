@@ -64,6 +64,7 @@ def read_contribution():
 
 RAW, FIELDS = read_contribution()
 NODE = read_json("node-source.json")
+PACK = read_json("pack.yaml")
 
 
 def anchor(**over):
@@ -93,6 +94,18 @@ def rival(kind):
 
 class ManifestContract(unittest.TestCase):
     """The pack manifest, its independent node pin and the exclusive surface."""
+
+    def test_pack_manifest_declares_the_host_dependency(self):
+        self.assertEqual(PACK["id"], "ramp")
+        self.assertEqual(PACK["dependencies"]["packs"], ["steerable_motion"])
+        self.assertEqual(PACK["documentation"], {"kind": "skill", "path": "docs/SKILL.md"})
+        # Installs nothing on discovery: no entrypoint and no permission.
+        self.assertEqual(PACK["permissions"], [])
+        self.assertEqual(PACK["agent"]["normal_entrypoints"], [])
+        resources = {(row["kind"], row["path"]) for row in PACK["resources"]}
+        self.assertIn(("implementation", "ramp_adapter.py"), resources)
+        self.assertIn(("extension", "extensions/steerable_motion.provider/strength.yaml"), resources)
+        self.assertIn(("profile", "node-source.json"), resources)
 
     def test_contribution_matches_the_pinned_node(self):
         self.assertEqual(RAW["api"], 1)
