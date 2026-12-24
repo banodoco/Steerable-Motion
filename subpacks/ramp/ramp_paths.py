@@ -7,7 +7,8 @@ Plan 140 · card SM-4.  Upstream: ``WASasquatch/ramp-comfyui`` at
 anchor's effect on a generation: the packed-layout lookup, the per-anchor
 strength/neutrality rules, the mass-partitioning merge, the attention-path
 fallback with its session cache, the widened fallback arithmetic, and the
-model-wrapper state discipline.  Nothing here imports ``torch`` or ``comfy``.
+wrapper's one declaration through the host attention broker.  Nothing here
+imports ``torch`` or ``comfy``.
 
 It is CPU fixture evidence: it shows the pinned arithmetic and refusals, not a
 qualified generation.  See ``tests/test_ramp_paths.py`` for the focused proof
@@ -39,9 +40,30 @@ SPARSE_KEY = "was_ramp_sparse_block"
 
 PATH_ERRORS = (RuntimeError, NotImplementedError, AttributeError, TypeError, ValueError, ImportError)
 
+# --- Host broker seam (Plan 151 · OH3-3) ------------------------------------
+
+#: Where the host publishes the broker this subpack declares its share through.
+BROKER_KEY = "attention_broker"
+
+#: RAMP's control id on the canonical ``attention`` resource.
+CONTROL = "ramp.share"
+
+#: RAMP's own scales as the host's two verbs: a strength below 1 that fixes the
+#: mass is the broker's ``share``, and the multiplier that only reweights is its
+#: ``pull``.  The broker is handed the verb, never a RAMP curve name.
+VERBS = {"share": "share", "multiplier": "pull"}
+
+#: The one remedy RAMP offers with a refused declaration (the host broker is
+#: missing, so there is nothing to declare through).
+BROKER_REMEDY = "install the host H3 attention broker so Apply RAMP can declare its share"
+
 
 class AnchorLayoutError(ValueError):
     """A conditioning layout RAMP cannot map, refused rather than guessed."""
+
+
+class AnchorBrokerError(RuntimeError):
+    """RAMP's declaration refused: no host broker on the slot to declare through."""
 
 
 # --- Packed H3 layout -------------------------------------------------------
@@ -223,6 +245,16 @@ def log_strength(value: float, full_at: float = 1.0) -> float:
     return math.log(max(v, math.exp(MIN_LOG_STRENGTH)))
 
 
+def share_gain(value: float, full_at: float = 1.0) -> float:
+    """RAMP's own curve compiled to the broker's gain: ``exp(log_strength(...))``.
+
+    The broker's ``share`` multiplies its rows' mass while RAMP's curve stays in
+    log space, so the exponential is the whole of the conversion: the broker is
+    handed a gain and never learns ``full_at`` or the scale that produced it.
+    """
+    return math.exp(log_strength(value, full_at))
+
+
 def _softmax(values):
     top = max(values)
     exps = [math.exp(v - top) for v in values]
@@ -314,6 +346,22 @@ def build_bias(segments, signature, groups, vision_ok, tags, anchors, progress, 
     return qx, kx, columns
 
 
+def anchor_rows(columns) -> dict:
+    """RAMP's own rows per reference: ``(reference, index) -> the packed rows it owns``.
+
+    ``columns`` is :func:`build_bias`'s third return value — the anchors that
+    stayed active, each with the row spans its ``body`` selects — so a
+    declaration names the canonical ``attention`` rows from RAMP's own reading
+    of the packed layout rather than from a host-supplied count.
+    """
+    rows: dict = {}
+    for spec, spans in columns:
+        key = (spec["reference"], spec["index"])
+        mine = {i for a, b in spans for i in range(a, b)}
+        rows[key] = tuple(sorted(set(rows.get(key, ())) | mine))
+    return rows
+
+
 # --- Widened fallback (multiplier only) ------------------------------------
 
 def widened_bias(qx_row, kx_rows):
@@ -371,18 +419,20 @@ def run_paths(paths, attempt, widened: str = "widened"):
     return widened, attempt(widened)
 
 
-# --- Model wrapper state discipline (nodes.py AnchorAttention) --------------
+# --- Model wrapper declaration (nodes.py AnchorAttention) -------------------
 
 class AnchorAttention:
-    """Reproduces the wrapper's temporary writes and their restoration."""
+    """Reproduces the wrapper's one declaration through the host broker."""
 
-    def __init__(self, anchors, previous=None, scale: str = "share", full_at: float = 1.0):
+    def __init__(self, anchors, scale: str = "share", full_at: float = 1.0, rows=None,
+                 progress: float = 0.0):
         if scale not in SCALES:
             raise ValueError(f"scale must be one of {SCALES!r}, got {scale!r}")
         self.anchors = list(anchors)
-        self.previous = previous
         self.scale = scale
         self.full_at = float(full_at)
+        self.rows = dict(rows or {})
+        self.progress = float(progress)
         self._reported: set = set()
 
     def report(self, key, message):
@@ -391,35 +441,57 @@ class AnchorAttention:
             return message
         return None
 
+    def gain(self, spec) -> float:
+        """RAMP's own curve, compiled: the mass fraction (``share``) or the logit (``pull``)."""
+        strength = anchor_strength(spec, self.progress)
+        if VERBS[self.scale] == "share":
+            return share_gain(strength, self.full_at)
+        return log_strength(strength, self.full_at)
+
+    def declaration(self, broker):
+        """RAMP's declaration: one term per gain, built by the host's own term class.
+
+        A ``share`` carries one gain and owns its rows, so RAMP declares one term
+        per distinct gain, each on the rows of the references that carry it; the
+        host resolves those rows against its packed layout.  A neutral anchor
+        skips RAMP for that step (README §3), and a reference with no rows
+        declares nothing (README §4) and is reported once.
+        """
+        by_gain: dict = {}
+        for spec in self.anchors:
+            if is_neutral(spec, self.progress):
+                continue
+            key = (spec["reference"], spec["index"])
+            spans = self.rows.get(key)
+            if not spans:
+                self.report(("missing", spec["reference"], spec["index"]),
+                            f"RAMP: <{spec['reference']} {spec['index']}> owns no packed rows; "
+                            "that anchor is skipped.")
+                continue
+            by_gain.setdefault(self.gain(spec), set()).update(spans)
+        return tuple(broker.AttentionTerm(control=CONTROL, mode=VERBS[self.scale],
+                                          rows=tuple(sorted(rows)), amount=gain)
+                     for gain, rows in sorted(by_gain.items(), key=lambda term: term[0]))
+
     def wrapper(self, executor, transformer_options):
-        """Write RAMP's keys, run, and restore the previous values on exit."""
-        saved = {k: transformer_options[k]
-                 for k in ("optimized_attention_override", "patches_replace")
-                 if k in transformer_options}
-        override = transformer_options.get("optimized_attention_override")
-        previous = None
-        if override is not self:
-            if override is not None and getattr(override, "previous", None) is not self:
-                previous = override
-                self.report(("override",),
-                            "RAMP: a node after Apply RAMP replaced the attention patch; RAMP runs in front of it.")
-            transformer_options["optimized_attention_override"] = self
-        transformer_options["patches_replace"] = dict(transformer_options.get("patches_replace") or {})
-        transformer_options[CONTEXT_KEY] = {"previous": previous}
+        """Declare RAMP's terms through the host broker, run, and take them back on exit."""
+        broker = transformer_options.get(BROKER_KEY)
+        if broker is None or not hasattr(broker, "AttentionTerm"):
+            raise AnchorBrokerError(
+                f"RAMP: nothing on transformer_options[{BROKER_KEY!r}] declares an attention term; "
+                f"{BROKER_REMEDY}")
+        transformer_options[CONTEXT_KEY] = {"declaration": self.declaration(broker)}
         try:
             return executor(transformer_options)
         finally:
-            for key in ("optimized_attention_override", "patches_replace"):
-                if key in saved:
-                    transformer_options[key] = saved[key]
-                else:
-                    transformer_options.pop(key, None)
             transformer_options.pop(CONTEXT_KEY, None)
 
 
-def apply_anchors(existing, anchors, scale: str = "share", full_at: float = 1.0):
+def apply_anchors(existing, anchors, scale: str = "share", full_at: float = 1.0, rows=None,
+                  progress: float = 0.0):
     """A second Apply RAMP merges its references into the first (README §5)."""
     if isinstance(existing, AnchorAttention):
-        return AnchorAttention(existing.anchors + list(anchors),
-                               scale=existing.scale, full_at=existing.full_at)
-    return AnchorAttention(anchors, scale=scale, full_at=full_at)
+        return AnchorAttention(existing.anchors + list(anchors), scale=existing.scale,
+                               full_at=existing.full_at, rows={**existing.rows, **(rows or {})},
+                               progress=existing.progress)
+    return AnchorAttention(anchors, scale=scale, full_at=full_at, rows=rows, progress=progress)
