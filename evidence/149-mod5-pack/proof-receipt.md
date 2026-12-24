@@ -144,7 +144,7 @@ has these differences and no others. The `projection` branch is identical.
   base, and was not brought across. PK-5 public preflight on this line is exercised; SM-5 authored `controls` are not.
 * **A typed-asset projection cannot reach a graph.** The frozen `projection` branch declares no loader. The asset is
   stored, sealed and replayed as a managed input, and compile refuses it by name.
-* **Mask holds still multiply.** `test_h3_pack_parity.py:689-690` pins `0.125` for overlapping `0.25` and `0.5`
+* **Mask holds still multiply.** `test_h3_pack_parity.py:688-689` pins `0.125` for overlapping `0.25` and `0.5`
   claims; `min` would give `0.25`. Implementing `min` needs that test and the golden changed. Not done here.
 * The host supplies each projected value. The pack checks signal, preset, source digest and port type; it does not
   run the projection or apply a reducer. The projection identity covers source, occurrence, preset, output, value
