@@ -261,7 +261,7 @@ def test_restoration_on_exception():
 
     with pytest.raises(RuntimeError):
         ramp.wrapper(boom, opts)
-    assert opts["patches_replace"] is saved_blocks      # original object restored
+    assert opts["patches_replace"] is saved_blocks      # untouched: RAMP wrote no blocks
     assert opts["optimized_attention_override"] == "patch"
     assert CONTEXT_KEY not in opts
 
