@@ -1,0 +1,31 @@
+# SM-5 preprocessing fixture: provider pack `fixture`.
+#
+# Declares one ordinary host action whose image output becomes a normal reference
+# binding. It adds no node, lever or graph row: the action is admitted by the host
+# and the pack only binds its result.
+id: fixture.palette
+api: 1
+sockets: []
+nodes: []
+ports: {}
+parameters_schema:
+  type: object
+  additionalProperties: false
+  properties: {}
+clocks: {}
+footprint:
+  writes: []
+  requirements: [fixture.make_palette.image]
+  refuses: []
+  cost: 0
+  node_classes: []
+dependencies: []
+capabilities: {}
+actions: [fixture.make_palette]
+intent:
+  line: Colour the scene from a palette
+  choose_when: A reference image should be derived by an admitted host action first.
+  gives_up: This fixture makes no live quality claim.
+templates: [fixture:palette]
+skill_section: docs/provider-example.md#occurrence-contract
+lowerings: []

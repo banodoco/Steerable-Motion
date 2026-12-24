@@ -198,44 +198,13 @@ def _sealed_plan(compilation: Mapping[str, Any], *, preparation: Mapping[str, An
     return plan
 
 
-def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the path-free requested/effective/delivered view from sealed job data."""
-    from copy import deepcopy
+def reference_projection(job: Mapping[str, Any], compilation: Mapping[str, Any]):
+    """The compiler's one occurrence join: references, tag rows and the provider-neutral view.
 
-    job = preparation["job"]
-    timing = compilation.get("generation_timing") or compilation.get("capabilities", {}).get("generation_timing") or {}
-    raw = timing.get("raw_frames")
-    frames = timing.get("requested_frames", job["canvas"]["frames"])
-    latent_origin = 0
-    # Continuation samples a context-bearing extension, not the full output.
-    # Project its latent chunks into the same output-frame clock as the grants.
+    Shared by the settled job view and by ``compile_job``, so authored values
+    resolve against exactly the rows a client later reads.
+    """
     continuation = compilation.get("continuation_timing")
-    if isinstance(continuation, Mapping):
-        raw = continuation["raw_extension_frames"]
-        frames = continuation["requested_output_frames"]
-        latent_origin = continuation["source_frames"] - continuation["context_frames"]
-    chunks = []
-    if type(raw) is int:
-        cursor = 0
-        while cursor < raw:
-            width = 1 if cursor % 17 == 0 else min(4, 17 - cursor % 17)
-            chunks.append([latent_origin + cursor, latent_origin + min(raw, cursor + width)])
-            cursor += width
-    video_influence = []
-    for grant in job["grants"]:
-        if grant.get("stream") != "video" or grant.get("action") != "generate":
-            continue
-        first, last = grant["interval"]
-        effective = [span for span in chunks if span[0] < last and first < span[1]]
-        video_influence.append({"grant": grant["id"], "requested_frames": [first, last],
-                                "effective_latent_spans": effective})
-
-    def intervals(stream: str, field: str) -> list[list[int]]:
-        schedule = preparation.get("mask_schedule", {}).get(stream, {})
-        clock = 24 if stream == "video" else 48000
-        return [[round(float(a) * clock), round(float(b) * clock)]
-                for a, b in schedule.get(field, [])]
-
     compiled_references = compilation.get("capabilities", {}).get("conditioning", [])
     conditioning = {row["occurrence"]: row for row in job.get("conditioning", [])}
     references = []
@@ -293,6 +262,48 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
           "occurrence": row["occurrence"], "port": row["port"], "slot": row["tag"],
           "for": row["for"]} for row in tag_bindings),
         key=lambda row: (row.get("branch", ""), row["input_id"], row["component"], row["port"]))
+    return references, tag_bindings, occurrence_bindings
+
+
+def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str, Any]) -> dict[str, Any]:
+    """Build the path-free requested/effective/delivered view from sealed job data."""
+    from copy import deepcopy
+
+    job = preparation["job"]
+    timing = compilation.get("generation_timing") or compilation.get("capabilities", {}).get("generation_timing") or {}
+    raw = timing.get("raw_frames")
+    frames = timing.get("requested_frames", job["canvas"]["frames"])
+    latent_origin = 0
+    # Continuation samples a context-bearing extension, not the full output.
+    # Project its latent chunks into the same output-frame clock as the grants.
+    continuation = compilation.get("continuation_timing")
+    if isinstance(continuation, Mapping):
+        raw = continuation["raw_extension_frames"]
+        frames = continuation["requested_output_frames"]
+        latent_origin = continuation["source_frames"] - continuation["context_frames"]
+    chunks = []
+    if type(raw) is int:
+        cursor = 0
+        while cursor < raw:
+            width = 1 if cursor % 17 == 0 else min(4, 17 - cursor % 17)
+            chunks.append([latent_origin + cursor, latent_origin + min(raw, cursor + width)])
+            cursor += width
+    video_influence = []
+    for grant in job["grants"]:
+        if grant.get("stream") != "video" or grant.get("action") != "generate":
+            continue
+        first, last = grant["interval"]
+        effective = [span for span in chunks if span[0] < last and first < span[1]]
+        video_influence.append({"grant": grant["id"], "requested_frames": [first, last],
+                                "effective_latent_spans": effective})
+
+    def intervals(stream: str, field: str) -> list[list[int]]:
+        schedule = preparation.get("mask_schedule", {}).get(stream, {})
+        clock = 24 if stream == "video" else 48000
+        return [[round(float(a) * clock), round(float(b) * clock)]
+                for a, b in schedule.get(field, [])]
+
+    references, tag_bindings, occurrence_bindings = reference_projection(job, compilation)
     from providers.contributions import selected_provider_metadata, snapshot_from_job
     snapshot = snapshot_from_job(job)
     requested_grants = []
@@ -327,6 +338,19 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
         "provider_requirements": snapshot.as_dict()["node_requirements"],
         "provider_model_requirements": snapshot.as_dict()["model_requirements"],
     }
+    sealed_controls = compilation.get("reference_controls")
+    if job.get("controls") or sealed_controls:
+        from providers.reference_contract import (
+            GRAPH_IDENTITY_FIELDS, ReferenceContractError, admit_controls, bind_controls)
+        try:
+            expected = bind_controls(admit_controls(snapshot, job.get("controls", ()), job["conditioning"],
+                                                    job.get("branches", ())), tag_bindings)
+        except ReferenceContractError as exc:
+            raise ValueError(f"H3 reference controls no longer bind to the compiled job: {exc}") from exc
+        if [{key: value for key, value in row.items() if key not in GRAPH_IDENTITY_FIELDS}
+                for row in sealed_controls or ()] != expected:
+            raise ValueError("H3 reference controls differ from the compiled projection")
+        view["reference_controls"] = deepcopy(expected)
     if isinstance(job["prompt"], list):
         view["prompt_timing"] = {"status": "soft", "interval_units": "frames",
                                  "interval_semantics": "half_open", "fps": job["canvas"]["fps"],

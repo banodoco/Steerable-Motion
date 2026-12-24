@@ -349,6 +349,11 @@ def describe_capabilities(snapshot: Any = None) -> dict[str, Any]:
                 {'id': provider['id'], 'api': provider['api'], 'provenance': provider['provenance']})
     if actions:
         rows['preprocessing_actions'] = actions
+    operations = snapshot.as_dict().get('operations')
+    if operations:
+        # Authored values: the request field that carries them and, per operation, the
+        # value schema and the admitted choices a client may pin by provider and digest.
+        rows['reference_controls'] = {'request_field': 'controls', 'operations': operations}
     return rows
 
 
@@ -815,6 +820,7 @@ class GenerationInputs:
     contribution_snapshot: Mapping[str, Any] | None = None
     socket_assembly: Mapping[str, Any] | None = None
     guides: tuple[Mapping[str, Any], ...] = ()
+    controls: tuple[Mapping[str, Any], ...] = ()
 
 
 

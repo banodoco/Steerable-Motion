@@ -1693,21 +1693,116 @@ def _bind_snapshot_files(manifest, snapshot, assets, assembly, destination):
         manifest['workflow_inputs'] = archive['workflow_inputs']
 
 
+_TARGET_CLASSES = ('MiniMaxH3ReferenceToVideo', 'MiniMaxH3ImageToVideo')
+_LOADER_FIELDS = {'LoadImage': 'image', 'VHS_LoadVideoFFmpeg': 'video', 'LoadAudio': 'audio'}
+
+
+def _linked(value: Any) -> str | None:
+    """The producing node of an API link ``[node, output]``, else ``None``."""
+    return value[0] if isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[0], str) else None
+
+
+def _reaches(api: Mapping[str, Any], start: str, goal: str) -> bool:
+    """Whether ``goal`` is ``start`` or one of its upstream producers in the emitted graph."""
+    pending, seen = [start], set()
+    while pending:
+        ident = pending.pop()
+        if ident == goal:
+            return True
+        if ident in seen or ident not in api:
+            continue
+        seen.add(ident)
+        pending.extend(source for value in api[ident].get('inputs', {}).values()
+                       if (source := _linked(value)) is not None)
+    return False
+
+
+def _bind_reference_controls(job: Mapping[str, Any], snapshot: Any, manifest: Mapping[str, Any],
+                             bindings: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Resolve authored values to compiled occurrences and name the graph that must carry them.
+
+    Each row keeps the loader node, the bytes it loads, and the target node and
+    input that receive it, so sealing can compare the claim with the emitted
+    graph rather than trust the compiler's own table.
+    """
+    from providers.reference_contract import ReferenceContractError, admit_controls, bind_controls
+
+    from .stages import reference_projection
+    try:
+        rows = bind_controls(admit_controls(snapshot, job['controls'], job['conditioning'], job.get('branches', ())),
+                             reference_projection(job, manifest)[1])
+    except ReferenceContractError as exc:
+        raise CompilationError(str(exc)) from exc
+    compiled = {row['occurrence']: row for row in manifest['capabilities']['conditioning']}
+    prepared = {row['occurrence']: row.get('prepared_sha256') for row in bindings['occurrence_bindings']}
+    branch_ids = [branch.get('id', f'branch-{index}') for index, branch in enumerate(job.get('branches') or ())]
+    specs = job.get('branches') or ({'encoder': 'Omni'},)
+    bound = []
+    for row in rows:
+        index = branch_ids.index(row['branch']) if 'branch' in row else 0
+        first_frame = specs[index]['encoder'] == 'FirstFrame'
+        if first_frame and row['port'] != 'ref_images.ref_image_0':
+            raise CompilationError(f"{row['input_id']}.{row['component']}: a FirstFrame branch encodes only its one image")
+        bound.append({**row, 'binding': compiled[row['occurrence']]['input_binding']['binding'],
+                      'sha256': prepared[row['occurrence']],
+                      'target': 'target' if index == 0 else f'target_{index}',
+                      'wire': 'first_frame' if first_frame else row['port']})
+    return bound
+
+
+def _validate_reference_controls(manifest: Mapping[str, Any], api: Mapping[str, Any]) -> None:
+    """Every authored value must reach its occurrence's bytes through the emitted graph."""
+    assets = {row['binding']: row for row in manifest.get('managed_assets', {}).get('manifest', {}).get('assets', ())}
+    for row in manifest.get('reference_controls', ()):
+        label = f"{row['input_id']}.{row['component']}"
+        target = api.get(row['target'])
+        source = _linked((target or {}).get('inputs', {}).get(row['wire']))
+        loader = api.get(row['binding'])
+        field = _LOADER_FIELDS.get((loader or {}).get('class_type'))
+        if target is None or source is None or field is None or not _reaches(api, source, row['binding']):
+            raise CompilationError(f"{label}: the emitted graph does not wire {row['wire']} on {row['target']} "
+                                   f"from {row['binding']}; this route cannot carry the value")
+        record = assets.get(row['binding'])
+        if (record is None or record['sha256'] != row['sha256']
+                or loader['inputs'].get(field) != manifest['workflow_inputs'].get(row['binding'])):
+            raise CompilationError(f"{label}: {row['binding']} does not load the bytes of occurrence {row['occurrence']}")
+
+
+def _validate_emitted_graph(manifest: Mapping[str, Any], api: Mapping[str, Any]) -> None:
+    """Compare the socket assembly's claims with the graph that was actually emitted."""
+    assembly = manifest.get('socket_assembly') or {}
+    for row in assembly.get('lowerings', ()):
+        emitted = [ident for ident in api if ident == row['node_id'] or ident.startswith(row['node_id'] + '::')]
+        if not emitted:
+            raise CompilationError(f"{row['provider']}.{row['id']}: lowering node {row['node_id']} is absent from the emitted graph")
+        wrong = sorted({api[ident]['class_type'] for ident in emitted} - {row['node']['class']})
+        if wrong:
+            raise CompilationError(f"{row['provider']}.{row['id']}: emitted {wrong} where {row['node']['class']} was admitted")
+    frames = len(assembly.get('frame_map', ()))
+    for ident, node in api.items():
+        length = node.get('inputs', {}).get('length') if node.get('class_type') in _TARGET_CLASSES else None
+        if type(length) is int and length != frames:
+            raise CompilationError(f"{ident}: emitted {length} sampled frames but the socket frame map holds {frames}")
+    _validate_reference_controls(manifest, api)
+
+
 def _seal_contribution_snapshot(manifest: dict[str, Any], snapshot: Any) -> dict[str, Any]:
     """Bind the existing admitted snapshot to every native compiler result."""
     from vibecomfy.cli_loader import load_workflow_any
     graph = load_workflow_any(manifest['workflow']['workflow.py']['path'])
     _validate_snapshot_graph(snapshot, graph)
-    if 'socket_assembly' in manifest:
+    if 'socket_assembly' in manifest or manifest.get('reference_controls'):
         api = graph.compile('api', run_inputs=manifest['workflow_inputs'])
+        _validate_emitted_graph(manifest, api)
         calls = []
-        for row in manifest['socket_assembly']['lowerings']:
+        for row in manifest.get('socket_assembly', {}).get('lowerings', ()):
             for ident in sorted(api):
                 if ident == row['node_id'] or ident.startswith(row['node_id'] + '::'):
                     calls.append({'provider': row['provider'], 'lowering': row['id'], 'node_id': ident,
                                   'node': row['node'], 'inputs': api[ident]['inputs'],
                                   'output': row['output'], 'outputs': row['outputs']})
-        manifest['socket_assembly']['calls'] = calls
+        if 'socket_assembly' in manifest:
+            manifest['socket_assembly']['calls'] = calls
     document = snapshot.as_dict()
     manifest['contribution_snapshot_digest'] = snapshot.digest
     from providers.contributions import selected_provider_metadata
@@ -1853,6 +1948,8 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
     manifest = _lower_job_compose(state)
     manifest['socket_assembly'] = sockets
     _bind_snapshot_files(manifest, snapshot, assets, sockets, destination)
+    if job.get('controls'):
+        manifest['reference_controls'] = _bind_reference_controls(job, snapshot, manifest, bindings)
     return _seal_contribution_snapshot(manifest, snapshot)
 
 

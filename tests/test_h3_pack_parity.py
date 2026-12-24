@@ -40,8 +40,11 @@ from PIL import Image  # noqa: E402
 
 DONOR_SCHEMAS = {
     "schemas/request.v1.json": "bfe29da1691178d78d3c7b6664909fdc7fa707ab1db6acca7e946bd0620b053b",
-    "schemas/request.v2.json": "c97329520920eb0ea2bc2cb19c349b074efd92c06e8ebad531076453bd5d9f53",
+    # SM-5 adds the authored ``controls`` array; the donor bytes were c973295209...
+    "schemas/request.v2.json": "e787f14d95c527ddfc6362708b0c1bae5ee4afb4b2e3d0874ea7af4162015ff2",
 }
+#: The donor v2 schema as canonical JSON, once SM-5's ``controls`` additions are removed.
+DONOR_V2_CANONICAL = "4f87c8fd26aa51c6f8689e8bae834e100f475a904253a57b6e8b0c2c7803fc92"
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 MEMBER_RE = re.compile(r"assets/[0-9a-f]{16}-")
 BASENAME_SHA_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{16}(?=-)")
@@ -229,6 +232,12 @@ class PackDeclarationTests(unittest.TestCase):
         for rel, digest in DONOR_SCHEMAS.items():
             actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
             self.assertEqual(actual, digest, rel)
+
+    def test_v2_schema_differs_from_donor_only_by_the_authored_controls(self):
+        schema = json.loads((ROOT / "schemas/request.v2.json").read_text(encoding="utf-8"))
+        del schema["properties"]["controls"], schema["$defs"]["control"]
+        canonical = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(), DONOR_V2_CANONICAL)
 
     def test_profiles_carry_new_identity(self):
         v2 = (ROOT / "workflows" / "profiles" / "native-v2.yaml").read_text(encoding="utf-8")

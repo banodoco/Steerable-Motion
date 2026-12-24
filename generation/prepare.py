@@ -768,6 +768,11 @@ def _resolved_job(intent: H3Request, resolved: H3Request, assets: list[dict[str,
     job.pop("guides", None)
     if timed_guides:
         job["guides"] = timed_guides
+    # Authored per-reference values ride the job only when present, so every
+    # uncontrolled job keeps its historical bytes and digests.
+    job.pop("controls", None)
+    if value.get("controls"):
+        job["controls"] = copy.deepcopy(value["controls"])
     job = json.loads(json.dumps(json_times(job)))
     _admit_bridge_placement(job, bindings, assets)
     from providers.contributions import ArchivedBindings, snapshot_for_job, snapshot_from_job
@@ -784,10 +789,23 @@ def _resolved_job(intent: H3Request, resolved: H3Request, assets: list[dict[str,
     else:
         job['contribution_snapshot'] = admitted_snapshot
         snapshot_from_job(job)
+    _admit_job_controls(job)
     # Physical locators remain in preparation.assets, outside the sealed job.
     envelope = {"job": job, "occurrence_bindings": bindings, "measurements": {digest: {key: val for key, val in row.items() if key != "_probe"} for digest, row in measurements.items()},
                 "intent": intent.value, "intent_digest": intent.digest}
     return {**envelope, "job_digest": stable_digest(envelope)}
+
+
+def _admit_job_controls(job: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Admit the job's authored values against its own frozen snapshot, or refuse."""
+    if not job.get("controls"):
+        return []
+    from providers.contributions import snapshot_from_job
+    from providers.reference_contract import ReferenceContractError, admit_controls
+    try:
+        return admit_controls(snapshot_from_job(job), job["controls"], job["conditioning"], job.get("branches", ()))
+    except (ReferenceContractError, ValueError, KeyError, TypeError) as exc:
+        raise PreparationError(str(exc)) from exc
 
 
 def _admit_bridge_placement(job: Mapping[str, Any], bindings, assets) -> None:
@@ -1018,6 +1036,9 @@ def validate_resolved_job(preparation: Mapping[str, Any]) -> None:
     except (ValueError, KeyError, TypeError) as exc:
         raise PreparationError(str(exc)) from exc
     read_prepared_request(preparation["intent"], preparation["intent_digest"], require_normalized_v2=True)
+    if (preparation["intent"].get("controls") or None) != (preparation["job"].get("controls") or None):
+        raise PreparationError("resolved job controls differ from the authored intent")
+    _admit_job_controls(preparation["job"])
     occurrences = [row["occurrence"] for row in preparation["occurrence_bindings"]]
     expected = [row["occurrence_id"] for row in preparation["intent"]["media"]]
     if occurrences != expected or len(set(occurrences)) != len(occurrences):

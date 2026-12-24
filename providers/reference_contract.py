@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -831,6 +832,176 @@ def confirm_receipt(snapshot: Any, preview: Mapping[str, Any],
     return {'request_digest': execution['request_digest'], 'attempt': attempt,
             'provider': execution['provider'], 'digest': execution['digest'],
             'applied': True, 'values': [_plain(row) for row in rows]}
+
+
+# Authored values. A request's ``controls`` carry the saved edit's binding and
+# the per-occurrence values keyed by authored input and component. Ports, slots
+# and occurrences are never authored: the compiler derives them from its own
+# verified projection, so a reorder moves them while the values stay with their
+# input.
+_CONTROL_FIELDS = frozenset({'binding', 'values'})
+_BINDING_FIELDS = frozenset({'operation', 'version', 'provider', 'digest'})
+_VALUE_FIELDS = frozenset({'input_id', 'component', 'value'})
+# What the compiler adds when it verifies a bound row against its emitted graph:
+# the loader node, the bytes it loads, the target node and the wired input name.
+GRAPH_IDENTITY_FIELDS = ('binding', 'sha256', 'target', 'wire')
+_MODALITY_COMPONENTS = {'image': ('image',), 'video': ('video', 'soundtrack'), 'audio': ('audio',)}
+
+
+def _json_value(value: Any, where: str) -> Any:
+    """Plain finite JSON only: a value must survive sealing and replay unchanged."""
+    if isinstance(value, float) and not math.isfinite(value):
+        _refuse(where, 'value must be finite')
+    if isinstance(value, Mapping):
+        return {_text(key, where): _json_value(child, where) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(child, where) for child in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    _refuse(where, f'value of type {type(value).__name__} is not JSON data')
+
+
+def _text(value: Any, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        _refuse(where, 'must be a non-empty string')
+    return value
+
+
+def normalize_authored_controls(controls: Any, references: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Validate authored ``controls`` against the declared reference inputs.
+
+    ``references`` maps each authored input id to its row; ``modality`` may be
+    ``None`` while an input is still to be inspected and ``audio`` is false for
+    a video whose sound is disabled. Nothing here consults a provider: whether
+    the named implementation is admitted is decided against a snapshot.
+    """
+    if not isinstance(controls, (list, tuple)):
+        _refuse('controls', 'must be an array')
+    result: list[dict[str, Any]] = []
+    operations: set[tuple[Any, Any]] = set()
+    placed: set[tuple[Any, str, str]] = set()
+    for index, control in enumerate(controls):
+        where = f'controls[{index}]'
+        if not isinstance(control, Mapping) or set(control) != _CONTROL_FIELDS:
+            _refuse(where, f'must hold exactly {sorted(_CONTROL_FIELDS)}')
+        binding = control['binding']
+        if not isinstance(binding, Mapping) or set(binding) != _BINDING_FIELDS:
+            _refuse(f'{where}.binding', f'must hold exactly {sorted(_BINDING_FIELDS)}')
+        if not isinstance(binding['operation'], str) or not QUALIFIED.fullmatch(binding['operation']):
+            _refuse(f'{where}.binding.operation', 'must be a qualified operation name')
+        if type(binding['version']) is not int or binding['version'] < 1:
+            _refuse(f'{where}.binding.version', 'must be a positive integer')
+        if not isinstance(binding['provider'], str) or not QUALIFIED.fullmatch(binding['provider']):
+            _refuse(f'{where}.binding.provider', 'must be a qualified provider kind')
+        if not isinstance(binding['digest'], str) or not IDENTITY.fullmatch(binding['digest']):
+            _refuse(f'{where}.binding.digest', 'must be the 12-hex identity of the admitted implementation')
+        identity = (binding['operation'], binding['version'])
+        if identity in operations:
+            _refuse(where, f'{identity[0]}@{identity[1]} is bound twice; one provider owns an operation')
+        operations.add(identity)
+        values = control['values']
+        if not isinstance(values, (list, tuple)) or not values:
+            _refuse(f'{where}.values', 'must be a non-empty array')
+        rows = []
+        for position, row in enumerate(values):
+            label = f'{where}.values[{position}]'
+            if (not isinstance(row, Mapping) or not _VALUE_FIELDS <= set(row)
+                    or set(row) - _VALUE_FIELDS - _OPTIONAL_EDIT_FIELDS):
+                _refuse(label, f'must hold {sorted(_VALUE_FIELDS)} and optionally a branch')
+            input_id = _text(row['input_id'], f'{label}.input_id')
+            component = row['component']
+            if component not in COMPONENTS:
+                _refuse(f'{label}.component', f'must be one of {list(COMPONENTS)}')
+            branch = _text(row['branch'], f'{label}.branch') if 'branch' in row else None
+            reference = references.get(input_id)
+            if reference is None:
+                _refuse(f'{label}.input_id', f'{input_id!r} names no reference input of this request')
+            modality = reference.get('modality')
+            if modality is not None and component not in _MODALITY_COMPONENTS[modality]:
+                _refuse(f'{input_id}.{component}', f'{modality} references have no {component} component')
+            if component == 'soundtrack' and reference.get('audio') is False:
+                _refuse(f'{input_id}.soundtrack', 'its sound is disabled; enable audio before controlling it')
+            key = (branch, input_id, component)
+            if key in placed:
+                _refuse(f'{input_id}.{component}', 'is controlled twice')
+            placed.add(key)
+            rows.append({**({'branch': branch} if branch is not None else {}), 'input_id': input_id,
+                         'component': component, 'value': _json_value(row['value'], f'{input_id}.{component}')})
+        result.append({'binding': {key: binding[key] for key in ('operation', 'version', 'provider', 'digest')},
+                       'values': rows})
+    return result
+
+
+def admit_controls(snapshot: Any, controls: Sequence[Mapping[str, Any]],
+                   conditioning: Sequence[Mapping[str, Any]],
+                   branches: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """Admit authored values against one frozen snapshot, before any graph exists.
+
+    The named provider must still be an admitted choice of the operation, at the
+    pinned implementation digest, and must address each component; every value
+    must satisfy the operation's schema. A job with declared branches resolves
+    an omitted branch only when exactly one exists. Returns the effective rows,
+    each flagged ``neutral`` when it equals the operation's default.
+    """
+    document = _document(snapshot)
+    references = {row.get('id', row.get('occurrence')): {'modality': row.get('modality'), 'audio': row.get('audio')}
+                  for row in conditioning if row.get('use') != 'replacement'}
+    normalized = normalize_authored_controls(controls, references)
+    branch_ids = [branch.get('id', f'branch-{index}') for index, branch in enumerate(branches)]
+    effective: list[dict[str, Any]] = []
+    for control in normalized:
+        binding = control['binding']
+        entry = _operation_row(document, binding['operation'], binding['version'])
+        choice = next((row for row in entry['choices'] if row['provider'] == binding['provider']), None)
+        if choice is None:
+            _refuse(binding['provider'], f'is not an admitted provider of {entry["operation"]}@{entry["version"]}; '
+                                         f'choose one of {sorted(row["provider"] for row in entry["choices"])}')
+        if choice['digest'] != binding['digest']:
+            _refuse(binding['provider'],
+                    f'implementation digest drifted from {binding["digest"]!r} to {choice["digest"]!r}; '
+                    'preview the operation again')
+        validator = jsonschema.Draft202012Validator(entry['schema'], registry=_REGISTRY)
+        for row in control['values']:
+            label = f"{row['input_id']}.{row['component']}"
+            if row['component'] not in choice['components']:
+                _refuse(label, f'provider {binding["provider"]} does not address this component; '
+                               f'it supports {choice["components"]}')
+            try:
+                validator.validate(row['value'])
+            except jsonschema.ValidationError as exc:
+                _refuse(label, f'value is invalid: {exc.message}')
+            branch = row.get('branch')
+            if branch_ids:
+                if branch is None:
+                    if len(branch_ids) > 1:
+                        _refuse(label, f'is ambiguous across branches {branch_ids}; name the branch')
+                    branch = branch_ids[0]
+                elif branch not in branch_ids:
+                    _refuse(label, f'names branch {branch!r}, which the job does not declare')
+            elif branch is not None:
+                _refuse(label, f'names branch {branch!r} but the job declares no branches')
+            effective.append({**binding, **({'branch': branch} if branch is not None else {}),
+                              'input_id': row['input_id'], 'component': row['component'], 'value': row['value'],
+                              'neutral': 'default' in entry and row['value'] == entry['default']})
+    keys = [(row.get('branch'), row['input_id'], row['component']) for row in effective]
+    if len(set(keys)) != len(keys):
+        _refuse('controls', 'an input component is controlled twice once its branch is resolved')
+    return effective
+
+
+def bind_controls(rows: Sequence[Mapping[str, Any]],
+                  tag_bindings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Join admitted rows to the compiler's verified occurrence, port and slot.
+
+    A row whose input or component the compiled route does not bind is refused
+    rather than dropped: a value that no port receives must never look applied.
+    """
+    bound = []
+    for row in rows:
+        resolved = _require_occurrence(tag_bindings, row['input_id'], row['component'], row.get('branch'))
+        bound.append({**row, 'occurrence': resolved['occurrence'], 'port': resolved['port'],
+                      'slot': resolved['slot']})
+    return bound
 
 
 def _main(argv: Sequence[str]) -> int:

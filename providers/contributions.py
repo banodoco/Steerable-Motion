@@ -688,12 +688,19 @@ def job_snapshot_facts(job: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
         conditions.append('video_reference')
     if any(row.get('modality') == 'video' for row in job.get('guides', ())):
         conditions.append('video_guide')
+    # Authored per-reference values pin the provider kind they name, so admission
+    # checks that capability, its conflicts and its footprint like any used kind.
+    controls = job.get('controls') or ()
+    for provider in sorted({row['binding']['provider'] for row in controls}):
+        if provider not in kinds:
+            kinds.append(provider)
     features = [f'kind={kind}' for kind in kinds]
     if continuation:
         features.append('continuation=true')
     return ({'steps': job['sampling']['steps'], 'features': features,
              'canvas': job['canvas'], 'passes': job.get('passes', []), 'branches': job.get('branches', []),
-             'sampling': job['sampling'], 'model': job['model']}, kinds, conditions)
+             'sampling': job['sampling'], 'model': job['model'], **({'controls': controls} if controls else {})},
+            kinds, conditions)
 
 
 def _binding_key(owner: str, lowering: str, port: str) -> str:
