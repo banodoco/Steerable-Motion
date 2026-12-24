@@ -43,6 +43,8 @@ approximating:
   the widened form, which supports `multiplier` only and is never selected for a
   `share` plan;
 - a **second apply** — a second Apply RAMP in one active pass.
+- a **drifted manifest** — a contribution whose node pin, operation surface or
+  `MODEL → MODEL` lowering disagrees with the pack it ships with.
 
 A neutral step (strength, outside strength and binding all `1.0`) skips RAMP and
 runs the model's own attention. The adapter reports bounded evidence — the chosen

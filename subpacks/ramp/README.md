@@ -97,7 +97,8 @@ operation `reference.strength@1` under the qualified kind `ramp.strength`,
 addresses the `image`, `video`, `audio` and `soundtrack` components, and declares
 the exclusive `wrapper:diffusion_model/optimized_attention_override` surface
 after the stock `ModelAttentionBackend`. `node-source.json` pins the node
-independently of the manifest.
+independently of the manifest, and the adapter refuses a contribution whose node
+pin, operation surface or `MODEL → MODEL` lowering disagrees with it.
 
 `ramp_adapter.py` is the pack-owned hook a worker calls once per sampling pass.
 It refuses rather than approximating: a **missing span** (a declared anchor whose

@@ -150,6 +150,24 @@ class ManifestContract(unittest.TestCase):
         with pytest.raises(RampAdapterError, match="exclusively"):
             RampAdapter(weakened, NODE, [anchor()])
 
+    def test_a_drifted_node_pin_identity_is_refused(self):
+        drifted = json.loads(json.dumps(NODE))
+        drifted["object_info"]["git_commit"] = "0" * 40
+        with pytest.raises(RampAdapterError, match="object info"):
+            RampAdapter(RAW, drifted, [anchor()])
+
+    def test_a_drifted_operation_surface_is_refused(self):
+        drifted = json.loads(json.dumps(RAW))
+        drifted["occurrences"][0]["kind"] = "ramp2.strength"
+        with pytest.raises(RampAdapterError, match="occurrence must be"):
+            RampAdapter(drifted, NODE, [anchor()])
+
+    def test_a_drifted_lowering_is_refused(self):
+        drifted = json.loads(json.dumps(RAW))
+        drifted["lowerings"][0]["outputs"] = ["LATENT"]
+        with pytest.raises(RampAdapterError, match="MODEL -> MODEL"):
+            RampAdapter(drifted, NODE, [anchor()])
+
     def test_admits_through_the_host_snapshot(self):
         snapshot = assemble_snapshot(LIMITS, [contribution("ramp.strength", FIELDS)])
         row = next(r for r in snapshot.document["providers"] if r["id"] == "ramp.strength")

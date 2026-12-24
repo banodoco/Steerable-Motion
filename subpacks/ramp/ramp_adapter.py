@@ -12,6 +12,9 @@ sampling pass. It enforces the strict contract the card names:
   a silent fall to the widened form is refused unless it was explicitly allowed;
 * **coverage** — every non-neutral anchor's keys are covered by the emitted plan,
   and the pass patches every block of the sequence;
+* **manifest discipline** — the contribution must match its independent node pin,
+  publish the one operation RAMP implements and carry the one ``MODEL → MODEL``
+  lowering;
 * **one apply per active pass** — a second Apply RAMP in one pass is refused;
 * **refusals** — a missing span, a skipped block, an unexpected mask or a
   fallback is refused rather than approximated;
@@ -42,6 +45,9 @@ BLOCK_SURFACE = "patch_replace:dit/double_block"
 APPLY_ANCHOR = "before_sample"
 APPLY_CLASS = "WASApplyRamp"
 ANCHOR_CLASS = "WASRampReference"
+OPERATION = "reference.strength"
+OPERATION_VERSION = 1
+QUALIFIED_KIND = "ramp.strength"
 
 
 class RampAdapterError(ValueError):
@@ -129,17 +135,36 @@ class RampAdapter:
 
     def _validate_manifest(self) -> None:
         """The contribution must match the independent node pin and own the surface."""
+        pin = self.node_source
+        object_info = pin["object_info"]
+        if object_info.get("git_commit") != pin["commit"]:
+            raise RampAdapterError("node pin disagrees with its own object info")
+        if not object_info.get("pack_slug"):
+            raise RampAdapterError("node pin must name its pack slug")
+        if list(pin["engine"]["frame_per_token"]) != list(rp.FRAME_PER_TOKEN):
+            raise RampAdapterError("node pin engine disagrees with the packed frame layout")
         nodes = self.contribution.get("nodes", ())
         pins = {(row["repository"], row["commit"]) for row in nodes}
-        expected = (self.node_source["repository"], self.node_source["commit"])
+        expected = (pin["repository"], pin["commit"])
         if pins != {expected}:
             raise RampAdapterError("contribution node pin disagrees with node-source.json")
         classes = {name for row in nodes for name in row["classes"]}
-        pinned = set(self.node_source["object_info"]["classes"])
+        pinned = set(object_info["classes"])
         if classes != pinned:
             raise RampAdapterError("contribution classes disagree with the pinned node inventory")
         if APPLY_CLASS not in classes or ANCHOR_CLASS not in classes:
             raise RampAdapterError(f"pinned inventory must carry {ANCHOR_CLASS} and {APPLY_CLASS}")
+        occurrences = self.contribution.get("occurrences", ())
+        if len(occurrences) != 1:
+            raise RampAdapterError("RAMP publishes exactly one occurrence")
+        occurrence = occurrences[0]
+        published = (occurrence["operation"], occurrence["version"], occurrence["kind"])
+        if published != (OPERATION, OPERATION_VERSION, QUALIFIED_KIND):
+            raise RampAdapterError(
+                f"the occurrence must be {OPERATION}@{OPERATION_VERSION} under {QUALIFIED_KIND}")
+        if set(self.contribution.get("capabilities", {})) != {QUALIFIED_KIND}:
+            raise RampAdapterError(
+                f"the contribution must declare exactly the {QUALIFIED_KIND} capability")
         writes = {(row["surface"], row["mode"]) for row in self.contribution["footprint"]["writes"]}
         if (OVERRIDE_SURFACE, "exclusive") not in writes:
             raise RampAdapterError("RAMP must own optimized_attention_override exclusively")
@@ -149,6 +174,9 @@ class RampAdapter:
         lowering = lowerings[0]
         if lowering["anchor"] != APPLY_ANCHOR or lowering["node"]["class"] != APPLY_CLASS:
             raise RampAdapterError(f"the lowering must be {APPLY_CLASS} at {APPLY_ANCHOR}")
+        if (lowering["socket"] != "model" or lowering["outputs"] != ["MODEL"]
+                or lowering["output"] != "MODEL"):
+            raise RampAdapterError("the lowering must carry one MODEL -> MODEL socket")
 
     # --- pass lifecycle -----------------------------------------------------
 
