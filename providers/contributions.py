@@ -20,13 +20,21 @@ from typing import Any, Callable, Mapping, Sequence
 import jsonschema
 from referencing import Registry
 from referencing.exceptions import NoSuchResource, Unresolvable
-from providers.reference_contract import operation_index, validate_provider_occurrences
+from providers.reference_contract import (
+    admit_projection_binding,
+    mismatched_projection_port,
+    operation_index,
+    refuse,
+    validate_provider_occurrences,
+)
 
 API_VERSION = 1
 SOCKETS = ('actions', 'conditioning', 'model', 'guider', 'sampler_wrap', 'loop', 'media')
 EXCLUSIVE_SOCKETS = ('guider', 'loop')
 SURFACE = re.compile(r'^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+)$')
 QUALIFIED = re.compile(r'^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$')
+# The projected action result a host supplies for one projection-sourced port.
+PROJECTION_RESULT_FIELDS = frozenset({'signal', 'preset', 'source_digest', 'handle', 'value'})
 
 
 def freeze(value: Any) -> Any:
@@ -251,6 +259,9 @@ def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
                 raise ValueError(f'{label}.{port}: parameter is not declared in parameters_schema.properties')
             elif 'value' in binding:
                 validate_socket_value(binding['value'], ports[port], f'{label}.{port}')
+            elif 'projection' in binding:
+                admit_projection_binding(f'{label}.{port}', binding)
+                mismatched_projection_port(f'{label}.{port}', binding['projection'], ports[port])
         if (not SOCKET_INPUTS[socket].issubset(supplied)
                 or supplied - SOCKET_INPUTS[socket] - ({'length'} if socket == 'loop' else set())):
             raise ValueError(f'{label}: {socket} requires exactly compiler inputs {sorted(SOCKET_INPUTS[socket])}')
@@ -529,12 +540,15 @@ class ProviderInputs:
     parameters: Mapping[str, Any] | None = None
     libraries: tuple[Mapping[str, Any], ...] = ()
     read_member: Callable[..., bytes] | None = None
+    # Projected action results, keyed by '<provider id>.<lowering id>.<port>'.
+    projections: Mapping[str, Any] | None = None
 
     def __post_init__(self):
         for name in ('contributions', 'selected', 'used_kinds', 'available_requirements', 'admitted_actions'):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, 'parameters', freeze(self.parameters or {}))
         object.__setattr__(self, 'libraries', tuple(freeze(row) for row in self.libraries))
+        object.__setattr__(self, 'projections', freeze(self.projections or {}))
 
 
 def host_provider_inputs(engine: Any) -> ProviderInputs:
@@ -745,14 +759,89 @@ def _audio_reference(job, reference, occurrences, assets):
             'source_samples': list(span), 'clip_frame': occurrence.get('destination_frame') or 0}
 
 
+def _content_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def _projection_source(label, projection, job, occurrences):
+    """The source a projection reads now: the followed occurrence's media, or its pin."""
+    if 'pinned' in projection:
+        return {'pinned': projection['pinned'], 'source_digest': projection['pinned']}
+    follow = projection['follow']
+    rows = {row['occurrence']: row for row in (*job['conditioning'], *job['placed'], *job.get('guides', ()))}
+    matches = [row for row in occurrences if row['occurrence'] in rows
+               and follow in (row['occurrence'], rows[row['occurrence']].get('id'))]
+    if not matches or len(matches) == 1 and not matches[0]['sha256']:
+        refuse('unresolved_followed_occurrence', f'{label}: no verified media occurrence of this job is {follow!r}',
+               'follow an occurrence the request carries, or pin the source digest')
+    if len(matches) > 1:
+        refuse('ambiguous_followed_occurrence',
+               f'{label}: {follow!r} names {len(matches)} media occurrences of this job',
+               'give each media occurrence a distinct id')
+    return {'follow': follow, 'occurrence': matches[0]['occurrence'], 'source_digest': matches[0]['sha256']}
+
+
+def _projection_receipt(label, wire, projection, result, job, occurrences):
+    """Resolve one projection to its sealed value, or to typed asset bytes.
+
+    ``projection_key`` identifies what was projected and what came out; the
+    action-result ``handle`` is kept beside it as a reference only.
+    """
+    if (not isinstance(result, Mapping) or set(result) != PROJECTION_RESULT_FIELDS
+            or not isinstance(result['handle'], str) or not result['handle'].strip()):
+        refuse('missing_projection_result',
+               f'{label}: needs a projected result holding {sorted(PROJECTION_RESULT_FIELDS)}',
+               'run the projection action for this port and supply its result')
+    if (result['signal'], result['preset']) != (projection['signal'], projection['preset']):
+        refuse('mismatched_projection_result',
+               f"{label}: the result projects {result['signal']!r} with {result['preset']!r}, "
+               f"not {projection['signal']!r} with {projection['preset']!r}",
+               'project the bound signal with the bound preset')
+    source = _projection_source(label, projection, job, occurrences)
+    if result['source_digest'] != source['source_digest']:
+        refuse('changed_projection_source',
+               f"{label}: the result was projected from source {result['source_digest']!r}, "
+               f"not {source['source_digest']!r}",
+               'project the signal again from the bound source')
+    value = thaw(result['value'])
+    validate_socket_data(value, label)
+    receipt = {'kind': 'projection', 'binding_type': wire, 'signal': projection['signal'],
+               'preset': projection['preset'], 'output': projection['output'], **source}
+    payload = None
+    if projection['output'] == 'asset':
+        if not isinstance(value, (dict, list)):
+            refuse('mismatched_projection_result', f'{label}: a typed {wire} asset is structured data',
+                   "supply the asset's JSON object or array")
+        payload = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+        receipt.update(asset_type=projection['asset_type'], sha256=hashlib.sha256(payload).hexdigest(),
+                       size=len(payload))
+    else:
+        validate_socket_value(value, wire, label)
+        receipt['value'] = value
+    receipt['projection_key'] = _content_digest(receipt)
+    receipt['handle'] = result['handle']
+    return receipt, payload
+
+
 def _selected_bindings(snapshot, inputs, job, occurrences, assets):
     records = {}
     members = {}
+    projections = {}
     selected = [p for p in inputs.contributions if p.id in snapshot.document['selected']]
     for provider in selected:
         parameters = resolve_provider_parameters(provider.id, provider.fields, inputs.parameters.get(provider.id, {}))
         for row in provider.fields.get('lowerings', ()):
             for port, spec in row['inputs'].items():
+                if 'projection' in spec:
+                    binding = _binding_key(provider.id, row['id'], port)
+                    address = f"{provider.id}.{row['id']}.{port}"
+                    receipt, payload = _projection_receipt(address, provider.fields['ports'][port],
+                        spec['projection'], inputs.projections.get(address), job, occurrences)
+                    projections[binding] = {**receipt, 'binding': binding}
+                    if payload is not None:
+                        records[binding] = projections[binding]
+                        members[binding] = payload
+                    continue
                 param = spec.get('admitted_asset', spec.get('audio_occurrence'))
                 if param is None:
                     continue
@@ -767,16 +856,16 @@ def _selected_bindings(snapshot, inputs, job, occurrences, assets):
                     receipt, payload = _library_member(inputs, parameters.get(param), spec['expected_type'])
                     members[binding] = payload
                 records[binding] = {**receipt, 'binding': binding}
-    return records, members
+    return records, members, projections
 
 
-def _prepare_library_members(records, members, out_dir, prepared_files):
+def _prepare_members(records, members, out_dir, prepared_files):
     if not members:
         return
     if prepared_files is None:
-        raise ValueError('selected library requires managed preparation storage')
+        raise ValueError('selected library or projection asset requires managed preparation storage')
     if members.keys() & {row['asset'] for row in prepared_files}:
-        raise ValueError('selected library binding collides with an existing prepared asset')
+        raise ValueError('selected typed binding collides with an existing prepared asset')
     if out_dir is not None:
         Path(out_dir).mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='provider-assets-', dir=out_dir))
@@ -827,9 +916,9 @@ class ArchivedBindings:
             if (not re.fullmatch(r'provider_asset_[0-9a-f]{64}', name) or receipt['binding'] != name
                     or row['binding_type'] != receipt['binding_type']):
                 raise ValueError('typed input archive differs from the sealed binding identity')
-            if receipt['kind'] == 'library':
+            if receipt['kind'] in ('library', 'projection'):
                 if any(row[k] != receipt[k] for k in ('sha256', 'size')):
-                    raise ValueError('typed library member differs from the sealed bytes')
+                    raise ValueError('typed member differs from the sealed bytes')
                 members[name] = archive.members[row['member']]
             elif receipt['kind'] != 'audio':
                 raise ValueError('typed input archive has an unknown receipt kind')
@@ -846,8 +935,8 @@ def snapshot_for_job(limits: Mapping[str, Any], job: Mapping[str, Any], inputs: 
                      occurrence_bindings=(), prepared_assets=(), out_dir=None, prepared_files=None) -> ContributionSnapshot:
     if isinstance(inputs, ArchivedBindings):
         validate_snapshot_job(inputs.snapshot, job)
-        _prepare_library_members(inputs.snapshot.document['asset_bindings'], inputs.members,
-                                 out_dir, prepared_files)
+        _prepare_members(inputs.snapshot.document['asset_bindings'], inputs.members,
+                         out_dir, prepared_files)
         return inputs.snapshot
     inputs = inputs or ProviderInputs()
     facts, kinds, conditions = job_snapshot_facts(job)
@@ -858,13 +947,25 @@ def snapshot_for_job(limits: Mapping[str, Any], job: Mapping[str, Any], inputs: 
         requirement_conditions=conditions, native_models=native_models,
         native_host_lock_identity=native_host_lock_identity,
         native_runtime=native_runtime, native_workflow_sources=native_workflow_sources)
-    records, members = _selected_bindings(snapshot, inputs, job, occurrence_bindings, prepared_assets)
-    _prepare_library_members(records, members, out_dir, prepared_files)
-    if not records:
+    records, members, projections = _selected_bindings(snapshot, inputs, job, occurrence_bindings, prepared_assets)
+    _prepare_members(records, members, out_dir, prepared_files)
+    if not records and not projections:
         return snapshot
-    document = {**snapshot.as_dict(), 'asset_bindings': thaw(freeze(records))}
+    document = snapshot.as_dict()
+    if records:
+        document['asset_bindings'] = thaw(freeze(records))
+    if projections:
+        document.update(projections=thaw(freeze(projections)), execution_identity=execution_identity(job))
     encoded = json.dumps(document, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     return ContributionSnapshot(document, hashlib.sha256(encoded).hexdigest())
+
+
+def execution_identity(job: Mapping[str, Any]) -> dict[str, Any]:
+    """The resolved seed and mask digest of one execution; a replay reuses both."""
+    masks = [{key: grant.get(key) for key in ('id', 'occurrence', 'stream', 'action', 'interval', 'channels',
+                                              'region', 'region_sha256', 'strength', 'seed')}
+             for grant in job['grants']]
+    return {'seed': job['sampling']['seed'], 'mask_digest': _content_digest(thaw(freeze(masks)))}
 
 
 def snapshot_from_job(job: Mapping[str, Any], *, validate_facts: bool = True) -> ContributionSnapshot:
@@ -886,6 +987,10 @@ def validate_snapshot_job(snapshot: ContributionSnapshot, job: Mapping[str, Any]
         raise ValueError('resolved job does not match its admitted contribution snapshot')
     if not set(kinds).issubset(snapshot.document['used_kinds']):
         raise ValueError('resolved job uses capabilities outside its admitted contribution snapshot')
+    recorded = snapshot.document.get('execution_identity')
+    if recorded is not None and thaw(recorded) != execution_identity(job):
+        raise ValueError('resolved seed or mask digest differs from the recorded execution identity; '
+                         'a replay never adds a refinement pass, so prepare and approve a new request')
 
 
 def selected_provider_metadata(snapshot: ContributionSnapshot) -> list[dict[str, Any]]:

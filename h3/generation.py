@@ -1020,6 +1020,7 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
     from providers.contributions import (
         SOCKET_OUTPUTS,
         _binding_key,
+        _content_digest,
         resolve_provider_parameters,
         validate_lowering_records,
         validate_socket_data,
@@ -1034,6 +1035,8 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
     assembly = {'arrangement': arrangement, 'frame_map': list(frame_map),
                 'lowerings': lowerings, 'mask_claims': mask_claims, 'parameters': parameters_by_owner,
                 'receipt_labels': _socket_receipt_labels(snapshot)}
+    if 'execution_identity' in document:
+        assembly['execution_identity'] = document['execution_identity']
     branches = _branch_specs(job.get('branches', ()))
     branch_ids = {row.get('id', f'branch-{index}') for index, row in enumerate(branches)}
     if any(row['encoder'] == 'FirstFrame' for row in branches):
@@ -1072,7 +1075,19 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
                 validate_loop_time_map(fields['loop'], frame_map=frame_map,
                     arrangement=arrangement, path=f'{owner}.{record["id"]}')
             resolved = {}
+            projected = {}
             for port, binding in record['inputs'].items():
+                if 'projection' in binding:
+                    receipt = document.get('projections', {}).get(_binding_key(owner, record['id'], port))
+                    if receipt is None or receipt['binding_type'] != fields['ports'][port]:
+                        raise ValueError(f'{owner}.{port}: projection is unresolved or has the wrong type')
+                    if receipt['output'] == 'asset':
+                        raise ValueError(f"{owner}.{record['id']}.{port}: the projection source declares no pinned "
+                                         f"loader, so its {receipt['asset_type']} asset cannot reach the graph")
+                    validate_socket_value(receipt['value'], fields['ports'][port], f'{owner}.{record["id"]}.{port}')
+                    resolved[port] = {'value': receipt['value']}
+                    projected[port] = receipt['projection_key']
+                    continue
                 if 'admitted_asset' in binding or 'audio_occurrence' in binding:
                     ident = _binding_key(owner, record['id'], port)
                     receipt = document.get('asset_bindings', {}).get(ident)
@@ -1097,9 +1112,13 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
                     resolved[port] = {'value': value}
                 else:
                     resolved[port] = dict(binding)
-            lowerings.append({**record, 'provider': owner,
+            row = {**record, 'provider': owner,
                 'node_id': f"socket_{owner.replace('_', '__').replace('.', '_')}_{record['id']}",
-                'inputs': resolved, 'ports': dict(fields['ports'])})
+                'inputs': resolved, 'ports': dict(fields['ports'])}
+            if projected:
+                # One identity per call: its projected inputs on this frame map.
+                row['projection_identity'] = _content_digest({'frame_map': list(frame_map), 'inputs': projected})
+            lowerings.append(row)
         for claim in fields.get('mask_claims', ()):
             if claim['during'] not in parameters:
                 raise ValueError(f"{owner}: missing mask time parameter {claim['during']}")

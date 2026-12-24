@@ -327,6 +327,12 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
         "provider_requirements": snapshot.as_dict()["node_requirements"],
         "provider_model_requirements": snapshot.as_dict()["model_requirements"],
     }
+    if "projections" in snapshot.document:
+        # What a replay reuses: the recorded seed and mask digest, and each
+        # projection's own key. Execution and attempt identities stay separate.
+        document = snapshot.as_dict()
+        view["execution_identity"] = document["execution_identity"]
+        view["projections"] = [document["projections"][name] for name in sorted(document["projections"])]
     if isinstance(job["prompt"], list):
         view["prompt_timing"] = {"status": "soft", "interval_units": "frames",
                                  "interval_semantics": "half_open", "fps": job["canvas"]["fps"],

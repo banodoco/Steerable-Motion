@@ -1706,7 +1706,9 @@ def _seal_contribution_snapshot(manifest: dict[str, Any], snapshot: Any) -> dict
                 if ident == row['node_id'] or ident.startswith(row['node_id'] + '::'):
                     calls.append({'provider': row['provider'], 'lowering': row['id'], 'node_id': ident,
                                   'node': row['node'], 'inputs': api[ident]['inputs'],
-                                  'output': row['output'], 'outputs': row['outputs']})
+                                  'output': row['output'], 'outputs': row['outputs'],
+                                  **({'projection_identity': row['projection_identity']}
+                                     if 'projection_identity' in row else {})})
         manifest['socket_assembly']['calls'] = calls
     document = snapshot.as_dict()
     manifest['contribution_snapshot_digest'] = snapshot.digest

@@ -71,9 +71,7 @@
               "mask_time",
               "audio_time",
               "denoising_progress",
-              "block_depth",
-              "reference_media_time",
-              "out_of_canvas_position"
+              "block_depth"
             ]
           },
           "kept_policy": {
@@ -944,6 +942,114 @@
           "required": [
             "value"
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A projected-signal source. The pack's preset lowering turns the referenced signal into this port's representation, which is a scalar, a string or a typed asset. Exactly one primary reference, either followed or pinned; never a bare name.",
+          "properties": {
+            "projection": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "signal": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The signal id this port is projected from."
+                },
+                "follow": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The occurrence this projection follows by default."
+                },
+                "pinned": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "The source digest this projection is pinned to instead of following."
+                },
+                "preset": {
+                  "enum": [
+                    "scalar_per_frame",
+                    "scalar_per_group",
+                    "constant_only",
+                    "events_per_frame",
+                    "custom"
+                  ]
+                },
+                "output": {
+                  "enum": [
+                    "scalar",
+                    "string",
+                    "asset"
+                  ]
+                },
+                "asset_type": {
+                  "type": "string",
+                  "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+                }
+              },
+              "required": [
+                "signal",
+                "preset",
+                "output"
+              ],
+              "oneOf": [
+                {
+                  "required": [
+                    "follow"
+                  ]
+                },
+                {
+                  "required": [
+                    "pinned"
+                  ]
+                }
+              ],
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "output": {
+                        "const": "asset"
+                      }
+                    },
+                    "required": [
+                      "output"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "asset_type"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "output": {
+                        "not": {
+                          "const": "asset"
+                        }
+                      }
+                    },
+                    "required": [
+                      "output"
+                    ]
+                  },
+                  "then": {
+                    "not": {
+                      "required": [
+                        "asset_type"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "required": [
+            "projection"
+          ]
         }
       ]
     },
@@ -1038,7 +1144,7 @@
     "mask_claim": {
       "type": "object",
       "additionalProperties": false,
-      "description": "A multiplicative restriction of H3-owned sampler strength. during names a mask_time parameter in frame space. Values outside the interval stay 1; claims multiply and cannot grant permission. H3 applies the result before its mask writer.",
+      "description": "A multiplicative restriction of H3-owned sampler strength. during names a mask_time parameter in frame space. Values outside the interval stay 1 and a claim cannot grant permission. The v1 resource contract combines holds by elementwise min; this pack's H3 lowering still multiplies overlapping claims and applies that result before its mask writer.",
       "properties": {
         "stream": {
           "enum": [
@@ -1078,7 +1184,6 @@
         "operation",
         "version",
         "kind",
-        "components",
         "schema"
       ],
       "properties": {
@@ -1097,6 +1202,7 @@
         },
         "components": {
           "type": "array",
+          "description": "Media ports the operation is compiled per. A non-media target omits it.",
           "minItems": 1,
           "uniqueItems": true,
           "items": {

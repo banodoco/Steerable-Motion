@@ -17,6 +17,13 @@ digest identifies its admitted contribution, and the selection revision binds
 the query, the offered choices and the installed group. Keeping the join here is
 what stops the original binding design, which could pass one provider's tests
 while coupling clients to RAMP.
+
+Every ``operation@version`` resolves from the pack descriptors handed in; the
+one exception is ``reference.strength@1``, whose value contract this pack
+publishes itself. A target that is not compiled per media port omits
+``components``. A ``projection``-sourced input binding is admitted here and
+resolved by the contribution snapshot. Declaration, resolution and projection
+refusals carry the same stable codes as the astrid-agent mirror.
 """
 from __future__ import annotations
 
@@ -47,6 +54,41 @@ QUALIFIED = re.compile(r'^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$')
 IDENTITY = re.compile(r'^[0-9a-f]{12}$')
 _OPERATION_NAME = re.compile(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*')
 _COMPONENT_NAME = re.compile(r'[a-z][a-z0-9_]*')
+_PINNED = re.compile(r'^[0-9a-f]{64}$')
+_ASSET_TYPE = re.compile(r'^[A-Z][A-Z0-9_]{0,63}$')
+
+# The projection vocabulary, mirrored from the frozen SDK (``astrid.sdk.signals``).
+LOWERING_PRESETS = ('scalar_per_frame', 'scalar_per_group', 'constant_only', 'events_per_frame', 'custom')
+PROJECTION_OUTPUTS = ('scalar', 'string', 'asset')
+PROJECTION_FIELDS = frozenset({'signal', 'follow', 'pinned', 'preset', 'output', 'asset_type'})
+
+# Refusal codes: stable names, equal to the astrid-agent mirror and the SDK.
+UNQUALIFIED_OWNER = 'unqualified_owner'
+MALFORMED_DECLARATION = 'malformed_occurrence_declaration'
+UNKNOWN_DECLARATION_FIELD = 'unknown_occurrence_field'
+MISSING_DECLARATION_FIELD = 'missing_occurrence_field'
+UNQUALIFIED_OPERATION = 'unqualified_operation'
+NON_POSITIVE_VERSION = 'non_positive_operation_version'
+UNOWNED_KIND = 'unowned_occurrence_kind'
+INVALID_COMPONENTS = 'invalid_occurrence_components'
+INVALID_SCHEMA = 'invalid_occurrence_schema'
+EXTERNAL_SCHEMA_REFERENCE = 'external_schema_reference'
+DEFAULT_SCHEMA_MISMATCH = 'occurrence_default_schema_mismatch'
+INVALID_CAPTION = 'invalid_occurrence_caption'
+DUPLICATE_OCCURRENCE = 'duplicate_occurrence'
+UNDECLARED_KIND = 'undeclared_occurrence_kind'
+HOST_OPERATION_MISMATCH = 'host_operation_mismatch'
+EQUIVALENCE_MISMATCH = 'operation_equivalence_mismatch'
+UNKNOWN_OPERATION = 'unknown_operation'
+MALFORMED_BINDING = 'malformed_input_binding'
+MISSING_PRIMARY_REFERENCE = 'missing_primary_reference'
+UNKNOWN_PROJECTION_OUTPUT = 'unknown_projection_output'
+MISSING_ASSET_TYPE = 'missing_asset_type'
+UNEXPECTED_ASSET_TYPE = 'unexpected_asset_type'
+MISMATCHED_PROJECTION_PORT = 'mismatched_projection_port'
+POSITIONAL_OCCURRENCE_ID = 'positional_occurrence_id'
+UNKNOWN_LOWERING_PRESET = 'unknown_lowering_preset'
+DYNAMIC_BINDING_ON_SCALAR = 'dynamic_binding_on_scalar'
 
 # PK-5's public preflight contract, joined onto the declared occurrence below.
 # ``OK`` and ``CHOOSE`` are usable answers; ``NONE`` leaves stock generation
@@ -75,7 +117,29 @@ _OPTIONAL_EDIT_FIELDS = frozenset({'branch'})
 
 
 class ReferenceContractError(ValueError):
-    """A refused discovery query, edit, preview or receipt."""
+    """A refused declaration, resolution, binding, query, edit, preview or receipt.
+
+    ``code`` is a stable identifier and ``remedy`` one concrete fix, so a caller
+    never has to re-derive either from the message. The query, edit and receipt
+    refusals carry their reason in the message alone.
+    """
+
+    def __init__(self, detail: str, *, code: str | None = None, remedy: str | None = None) -> None:
+        self.code = code
+        self.detail = detail
+        self.remedy = remedy
+        text = detail if remedy is None else f'{detail} — {remedy}'
+        super().__init__(text if code is None else f'{code}: {text}')
+
+
+def refusal(code: str, detail: str, remedy: str) -> dict[str, str]:
+    """The refusal as data, in the frozen SDK shape."""
+    return {'status': 'refused', 'code': code, 'detail': detail, 'remedy': remedy}
+
+
+def refuse(code: str, detail: str, remedy: str) -> None:
+    """Raise one named refusal."""
+    raise ReferenceContractError(detail, code=code, remedy=remedy)
 
 
 def _canonical(value: Any) -> bytes:
@@ -120,7 +184,9 @@ def _assert_local_schema(value: Any, owner: str) -> None:
     if isinstance(value, Mapping):
         for keyword in ('$ref', '$dynamicRef', '$recursiveRef', '$schema', '$id'):
             if keyword in value and (not isinstance(value[keyword], str) or not value[keyword].startswith('#')):
-                _refuse(owner, 'occurrence schema references must stay inside the manifest')
+                refuse(EXTERNAL_SCHEMA_REFERENCE,
+                       f'{owner}: occurrence schema reference {value[keyword]!r} is not inside the manifest',
+                       'keep every $ref local to the declaring document')
         for child in value.values():
             _assert_local_schema(child, owner)
     elif isinstance(value, (list, tuple)):
@@ -133,61 +199,76 @@ def validate_occurrence_declaration(owner: str, declaration: Any) -> dict[str, A
 
     This is the public validator for the next provider: it is the single place
     that decides whether an operation declaration is well formed, owned by its
-    pack and safely local.
+    pack and safely local. ``components`` is omitted by a target that is not
+    compiled per media port, such as ``camrig.orbit@1``.
     """
     if not isinstance(owner, str) or not QUALIFIED.fullmatch(owner):
-        _refuse(str(owner), 'occurrence owner must be a qualified pack provider id')
+        refuse(UNQUALIFIED_OWNER, f'occurrence owner {owner!r} is not a qualified pack provider id',
+               'name the owner as <pack>.<provider>')
     if not isinstance(declaration, Mapping):
-        _refuse(owner, 'occurrence declaration must be an object')
+        refuse(MALFORMED_DECLARATION, f'{owner}: occurrence declaration must be an object',
+               'declare the occurrence as an object')
     declaration = _plain(declaration)
     unknown = sorted(set(declaration) - _DECLARATION_FIELDS)
     if unknown:
-        _refuse(owner, f'occurrence declaration has unknown fields {unknown}')
-    missing = sorted(_DECLARATION_FIELDS - {'default', 'caption'} - set(declaration))
+        refuse(UNKNOWN_DECLARATION_FIELD, f'{owner}: occurrence declaration has unknown fields {unknown}',
+               f'use only {sorted(_DECLARATION_FIELDS)}')
+    missing = sorted({'operation', 'version', 'kind', 'schema'} - set(declaration))
     if missing:
-        _refuse(owner, f'occurrence declaration is missing {missing}')
+        refuse(MISSING_DECLARATION_FIELD, f'{owner}: occurrence declaration is missing {missing}',
+               'declare every required field')
     pack = owner.split('.', 1)[0]
 
     operation = declaration['operation']
     if not isinstance(operation, str) or not QUALIFIED.fullmatch(operation):
-        _refuse(owner, 'operation must be a qualified name')
+        refuse(UNQUALIFIED_OPERATION, f'{owner}: operation must be a qualified name',
+               'name the operation as <namespace>.<name>')
 
     version = declaration['version']
     if type(version) is not int or version < 1:
-        _refuse(owner, 'version must be a positive integer')
+        refuse(NON_POSITIVE_VERSION, f'{owner}: version must be a positive integer',
+               'use a version of 1 or greater')
 
     kind = declaration['kind']
     if (not isinstance(kind, str) or not QUALIFIED.fullmatch(kind)
             or kind.split('.', 1)[0] != pack):
-        _refuse(owner, f'kind {kind!r} must be a qualified name owned by pack {pack}')
+        refuse(UNOWNED_KIND, f'{owner}: kind {kind!r} must be a qualified name owned by pack {pack}',
+               f'namespace the kind under {pack}')
+    result: dict[str, Any] = {'operation': operation, 'version': version, 'kind': kind}
 
-    components = declaration['components']
-    if (not isinstance(components, (list, tuple)) or not components
-            or len(set(components)) != len(components)
-            or any(component not in COMPONENTS for component in components)):
-        _refuse(owner, f'components must be a nonempty unique subset of {list(COMPONENTS)}')
+    if 'components' in declaration:
+        components = declaration['components']
+        if (not isinstance(components, (list, tuple)) or not components
+                or len(set(components)) != len(components)
+                or any(component not in COMPONENTS for component in components)):
+            refuse(INVALID_COMPONENTS,
+                   f'{owner}: components must be a nonempty unique subset of {list(COMPONENTS)}',
+                   'name each media port once, or omit components for a non-media target')
+        result['components'] = tuple(components)
 
     schema = declaration['schema']
     if not isinstance(schema, Mapping):
-        _refuse(owner, 'occurrence schema must be an object')
+        refuse(INVALID_SCHEMA, f'{owner}: occurrence schema must be an object',
+               'declare the value contract as a JSON Schema object')
     _assert_local_schema(schema, owner)
+    result['schema'] = schema = json.loads(json.dumps(schema))
     try:
-        jsonschema.Draft202012Validator.check_schema(json.loads(json.dumps(schema)))
+        jsonschema.Draft202012Validator.check_schema(schema)
     except jsonschema.SchemaError as exc:
-        _refuse(owner, f'occurrence schema is not a valid JSON Schema: {exc.message}')
+        refuse(INVALID_SCHEMA, f'{owner}: occurrence schema is not a valid JSON Schema: {exc.message}',
+               'fix the declared schema')
 
-    result = {'operation': operation, 'version': version, 'kind': kind,
-              'components': tuple(components), 'schema': json.loads(json.dumps(schema))}
     if 'default' in declaration:
         try:
-            jsonschema.Draft202012Validator(result['schema'], registry=_REGISTRY).validate(
-                declaration['default'])
+            jsonschema.Draft202012Validator(schema, registry=_REGISTRY).validate(declaration['default'])
         except jsonschema.ValidationError as exc:
-            _refuse(owner, f'occurrence default does not match its schema: {exc.message}')
+            refuse(DEFAULT_SCHEMA_MISMATCH,
+                   f'{owner}: occurrence default does not match its schema: {exc.message}',
+                   'author a default inside the declared value contract')
         result['default'] = _plain(declaration['default'])
     if 'caption' in declaration:
         if not isinstance(declaration['caption'], str) or not declaration['caption'].strip():
-            _refuse(owner, 'caption must be a nonempty string')
+            refuse(INVALID_CAPTION, f'{owner}: caption must be a nonempty string', 'give a caption or omit it')
         result['caption'] = declaration['caption']
     return result
 
@@ -195,29 +276,31 @@ def validate_occurrence_declaration(owner: str, declaration: Any) -> dict[str, A
 def validate_provider_occurrences(owner: str, fields: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
     """Validate every occurrence a provider declares; each must name its kind."""
     if not isinstance(fields, Mapping):
-        _refuse(owner, 'provider fields must be an object')
+        refuse(MALFORMED_DECLARATION, f'{owner}: provider fields must be an object',
+               "pass the descriptor's fields mapping")
     declared = fields.get('occurrences', ())
     if not isinstance(declared, (list, tuple)):
-        _refuse(owner, 'occurrences must be an array')
+        refuse(MALFORMED_DECLARATION, f'{owner}: occurrences must be an array', 'declare occurrences as a list')
     capabilities = fields.get('capabilities') or {}
     validated, seen = [], set()
     for declaration in declared:
         row = validate_occurrence_declaration(owner, declaration)
         identity = (row['operation'], row['version'])
         if identity in seen:
-            _refuse(owner, f'duplicate occurrence {row["operation"]}@{row["version"]}')
+            refuse(DUPLICATE_OCCURRENCE, f'{owner}: duplicate occurrence {row["operation"]}@{row["version"]}',
+                   'declare each operation@version once per provider')
         seen.add(identity)
         if row['kind'] not in capabilities:
-            _refuse(owner, f'occurrence kind {row["kind"]} is not a declared capability')
+            refuse(UNDECLARED_KIND, f'{owner}: occurrence kind {row["kind"]} is not a declared capability',
+                   'contribute the kind before advertising an occurrence for it')
         validated.append(row)
     return tuple(validated)
 
 
-# The host owns the value contract of each operation it publishes. A provider
-# declaration must match it: a lone declaration may not define the operation's
-# schema or default for itself. Operations the host does not publish are
-# admitted from their declarations, so a pack can add a distinct control, such
-# as an image-only operation, without a host edit.
+# The contracts this pack publishes itself. A provider declaration must match:
+# a lone declaration may not define the schema or default for itself. Every
+# other operation resolves from the descriptors it is handed, so a pack adds a
+# distinct control without a host edit.
 HOST_OPERATIONS = {
     f'{OPERATION}@{OPERATION_VERSION}': {
         'schema': {'type': 'number', 'minimum': 0, 'maximum': 1},
@@ -248,39 +331,148 @@ def operation_index(document: Mapping[str, Any]) -> dict[str, Any]:
             published = HOST_OPERATIONS.get(key)
             if published is not None:
                 if row['schema'] != published['schema']:
-                    _refuse(identifier,
-                            f'operation {key} declares a different value schema than the host publishes')
+                    refuse(HOST_OPERATION_MISMATCH,
+                           f'{identifier}: operation {key} declares a different value schema than the host publishes',
+                           'match the host-published value contract')
                 if 'default' in row and row['default'] != published.get('default'):
-                    _refuse(identifier,
-                            f'operation {key} declares a different default than the host publishes')
+                    refuse(HOST_OPERATION_MISMATCH,
+                           f'{identifier}: operation {key} declares a different default than the host publishes',
+                           'match the host-published default')
                 schema, default = published['schema'], published.get('default')
             else:
                 schema, default = row['schema'], row.get('default')
             entry = index.setdefault(key, {'operation': row['operation'], 'version': row['version'],
                                            'schema': schema, 'choices': []})
             if entry['schema'] != schema:
-                _refuse(identifier, f'operation {key} declares a different value schema than another provider')
+                refuse(EQUIVALENCE_MISMATCH,
+                       f'{identifier}: operation {key} declares a different value schema than another provider',
+                       'publish the identical value schema for one operation')
             if default is not None:
                 if entry.get('default', default) != default:
-                    _refuse(identifier, f'operation {key} declares a different default than another provider')
+                    refuse(EQUIVALENCE_MISMATCH,
+                           f'{identifier}: operation {key} declares a different default than another provider',
+                           'publish the identical default for one operation')
                 entry['default'] = default
             capability = capabilities.get(row['kind'])
             if not isinstance(capability, Mapping):
-                _refuse(identifier, f'occurrence kind {row["kind"]} is not in the admitted snapshot')
+                refuse(UNDECLARED_KIND,
+                       f'{identifier}: occurrence kind {row["kind"]} is not in the admitted snapshot',
+                       'admit the contributed kind before indexing its operation')
             entry['choices'].append({'provider': row['kind'], 'owner': identifier,
-                                     'components': list(row['components']),
+                                     'components': list(row.get('components', ())),
                                      'digest': digest_of(_plain(capability))})
     for entry in index.values():
         entry['choices'].sort(key=lambda choice: choice['provider'])
     return index
 
 
-def _operation_row(document: Mapping[str, Any], operation: str, version: Any) -> Mapping[str, Any]:
-    """Return one advertised operation, whatever its family, or refuse."""
-    row = (document.get('operations') or {}).get(f'{operation}@{version}')
+def resolve_operation(operations: Mapping[str, Any], operation: str, version: Any) -> Mapping[str, Any]:
+    """Return one advertised operation, or refuse an operation no provider serves."""
+    key = f'{operation}@{version}'
+    row = operations.get(key)
     if row is None:
-        _refuse(operation, f'{operation}@{version} is not advertised by any admitted provider')
+        refuse(UNKNOWN_OPERATION, f'{key} is not advertised by any admitted provider',
+               'contribute a provider that declares this operation, or withdraw the request')
     return row
+
+
+def require_static_target(operation_key: str, row: Mapping[str, Any], *, is_dynamic: bool) -> dict[str, Any]:
+    """A dynamic binding sent to a scalar-only operation is refused by name (T14).
+
+    Scalar-only means a numeric value with no media components on the
+    declaration or on any provider choice of the indexed operation.
+    """
+    if (is_dynamic and row.get('schema', {}).get('type') == 'number' and not row.get('components')
+            and not any(choice['components'] for choice in row.get('choices', ()))):
+        refuse(DYNAMIC_BINDING_ON_SCALAR,
+               f'dynamic binding sent to the scalar-only operation {operation_key}',
+               'bind a static value, or target an operation that declares a sampling spec')
+    return {'status': 'accepted', 'operation': operation_key}
+
+
+def admit_projection_binding(owner: str, binding: Any, *, target: Mapping[str, Any] | None = None,
+                             is_dynamic: bool = False) -> dict[str, Any]:
+    """Admit a ``projection``-sourced input binding.
+
+    A projection binding is exactly ``{"projection": {...}}``. Its inner object
+    names one ``signal`` and exactly one primary reference — ``follow`` (the
+    occurrence it tracks, the default) or ``pinned`` (the source digest it is
+    frozen to) — plus the ``preset`` that lowers it and the ``output`` the
+    preset lowers into. When the caller has already resolved the operation this
+    port feeds (``target``), a dynamic binding sent to a scalar-only target is
+    refused by name (T14).
+    """
+    if not isinstance(binding, Mapping) or set(binding) != {'projection'}:
+        refuse(MALFORMED_BINDING, f"{owner}: a projection source is exactly {{'projection': {{...}}}}",
+               "wrap the projection in a single 'projection' key")
+    projection = binding['projection']
+    if not isinstance(projection, Mapping):
+        refuse(MALFORMED_BINDING, f'{owner}: projection must be an object', 'declare the projection as an object')
+    projection = _plain(projection)
+    unknown = sorted(set(projection) - PROJECTION_FIELDS)
+    if unknown:
+        refuse(MALFORMED_BINDING, f'{owner}: projection has unknown fields {unknown}',
+               f'use only {sorted(PROJECTION_FIELDS)}')
+
+    signal = projection.get('signal')
+    if not isinstance(signal, str) or not signal.strip():
+        refuse(MISSING_PRIMARY_REFERENCE, f'{owner}: projection must name its signal',
+               'name the signal this port is projected from')
+    if ('follow' in projection) == ('pinned' in projection):
+        refuse(MISSING_PRIMARY_REFERENCE,
+               f'{owner}: projection {signal} must carry exactly one primary reference, a follow or a pinned digest',
+               'follow the song by default, or pin the source digest explicitly')
+    if 'follow' in projection:
+        follow = projection['follow']
+        if not isinstance(follow, str) or not follow.strip() or follow.lstrip('+-').isdigit():
+            refuse(POSITIONAL_OCCURRENCE_ID,
+                   f'{owner}: projection {signal} follows {follow!r}, which is not a durable occurrence id',
+                   'name the occurrence with a durable identity, not a positional index')
+    else:
+        pinned = projection['pinned']
+        if not isinstance(pinned, str) or not _PINNED.fullmatch(pinned):
+            refuse(MISSING_PRIMARY_REFERENCE, f'{owner}: projection {signal} is not pinned to a sha256 digest',
+                   'pin the source digest as 64 lowercase hex characters')
+
+    preset = projection.get('preset')
+    if preset not in LOWERING_PRESETS:
+        refuse(UNKNOWN_LOWERING_PRESET,
+               f'{owner}: projection {signal} declares unknown lowering preset {preset!r}',
+               f'use one of {list(LOWERING_PRESETS)}')
+    output = projection.get('output')
+    if output not in PROJECTION_OUTPUTS:
+        refuse(UNKNOWN_PROJECTION_OUTPUT,
+               f'{owner}: projection {signal} lowers to unknown representation {output!r}',
+               f'use one of {list(PROJECTION_OUTPUTS)}')
+    asset_type = projection.get('asset_type')
+    if output == 'asset':
+        if not isinstance(asset_type, str) or not _ASSET_TYPE.fullmatch(asset_type):
+            refuse(MISSING_ASSET_TYPE,
+                   f'{owner}: projection {signal} lowers to a typed asset, but declares no asset_type',
+                   "name the asset's wire type, e.g. CURVE")
+    elif asset_type is not None:
+        refuse(UNEXPECTED_ASSET_TYPE,
+               f'{owner}: projection {signal} declares asset_type {asset_type!r} but lowers to {output}',
+               'drop asset_type, or lower to an asset')
+
+    if target is not None:
+        require_static_target(f'{target["operation"]}@{target["version"]}', target, is_dynamic=is_dynamic)
+    return {'status': 'accepted', 'binding': {'projection': projection}, 'output': output}
+
+
+def mismatched_projection_port(owner: str, projection: Mapping[str, Any], port_wire: str) -> dict[str, Any]:
+    """A projection must lower into a representation its port's wire type carries."""
+    output = projection['output']
+    if output == 'scalar':
+        matches = port_wire in ('FLOAT', 'INT')
+    elif output == 'string':
+        matches = port_wire == 'STRING'
+    else:
+        matches = projection.get('asset_type') == port_wire
+    if not matches:
+        refuse(MISMATCHED_PROJECTION_PORT, f'{owner}: a {output} projection cannot feed a {port_wire} port',
+               "lower the projection into the port's declared representation")
+    return {'status': 'accepted', 'output': output, 'port': port_wire}
 
 
 def discover(snapshot: Any, query: Mapping[str, Any]) -> dict[str, Any]:
@@ -290,7 +482,7 @@ def discover(snapshot: Any, query: Mapping[str, Any]) -> dict[str, Any]:
         _refuse('query', 'must be an object')
     if (query.get('host'), query.get('entry')) != (HOST, ENTRY):
         _refuse(f"{query.get('host')}.{query.get('entry')}", f'unknown public entry; use {HOST}.{ENTRY}')
-    entry = _operation_row(document, query.get('operation'), query.get('version'))
+    entry = resolve_operation(document.get('operations') or {}, query.get('operation'), query.get('version'))
     component = query.get('component')
     if component not in COMPONENTS:
         _refuse(component, f'unknown component; use one of {list(COMPONENTS)}')
@@ -443,13 +635,16 @@ def preflight(snapshot: Any, query: Mapping[str, Any], *, shot: Mapping[str, Any
     answer['schema'] = _plain(row['schema'])
     if 'default' in row:
         answer['default'] = _plain(row['default'])
+    # A non-media target declares no components, so it covers no media port.
+    covered = COMPONENTS if any(choice['components'] for choice in row['choices']) else ()
     answer['applicability'] = {'applicable': True, 'source': 'declared',
-                               'components': list(COMPONENTS), 'limits': []}
-    if parsed['component'] and parsed['component'] not in COMPONENTS:
+                               'components': list(covered), 'limits': []}
+    if parsed['component'] and parsed['component'] not in covered:
         answer['applicability']['applicable'] = False
         return _decline(answer, NOT_APPLICABLE,
                         f"{parsed['operation']} v{parsed['version']} does not apply to {parsed['component']!r}",
-                        f"use a component it covers: {', '.join(COMPONENTS)}")
+                        f"use a component it covers: {', '.join(covered)}" if covered
+                        else 'ask without a component: this target is not addressed per media port')
     refusal = _shot_problem(parsed, shot)
     if refusal is not None:
         answer['applicability']['applicable'] = False
@@ -635,13 +830,15 @@ def apply_edit(snapshot: Any, edit: Mapping[str, Any], *, revision: str,
         _refuse('edit', 'request_id is required')
     if not isinstance(edit['shot_occurrence'], str) or not edit['shot_occurrence'].strip():
         _refuse('edit', 'shot_occurrence is required')
-    entry = _operation_row(document, edit['operation'], edit['version'])
+    entry = resolve_operation(document.get('operations') or {}, edit['operation'], edit['version'])
     choices = {choice['provider']: choice for choice in entry['choices']}
     provider = edit['provider']
     choice = choices.get(provider)
     if choice is None:
         _refuse(provider, f'is not an admitted provider of {entry["operation"]}@{entry["version"]}; '
                           f'choose one of {sorted(choices)}')
+    require_static_target(f"{entry['operation']}@{entry['version']}", entry,
+                          is_dynamic=isinstance(edit['value'], Mapping) and 'projection' in edit['value'])
     if edit['component'] not in choice['components']:
         _refuse(f"{edit['input_id']}.{edit['component']}",
                 f'provider {provider} does not address this component; it supports {choice["components"]}')
@@ -703,7 +900,7 @@ def confirm_receipt(snapshot: Any, preview: Mapping[str, Any],
     missing or different is refused, never filled from the preview.
     """
     document = _document(snapshot)
-    entry = _operation_row(document, OPERATION, OPERATION_VERSION)
+    entry = resolve_operation(document.get('operations') or {}, OPERATION, OPERATION_VERSION)
     choices = {choice['provider']: choice for choice in entry['choices']}
     choice = choices.get(preview.get('provider'))
     if choice is None:
@@ -783,7 +980,7 @@ def _main(argv: Sequence[str]) -> int:
         print(f'REFUSED {exc}', file=sys.stderr)
         return 1
     print(json.dumps([{'operation': row['operation'], 'version': row['version'],
-                       'kind': row['kind'], 'components': list(row['components'])}
+                       'kind': row['kind'], 'components': list(row.get('components', ()))}
                       for row in rows], sort_keys=True))
     return 0
 
