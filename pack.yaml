@@ -60,6 +60,32 @@ agent:
   - docs/SKILL.md
   - docs/reference.md
   - docs/recipes/source-free.json
+  public_operations:
+  - entry: h3
+    operation: reference.strength
+    version: 1
+    summary: Reference strength
+    components:
+    - image
+    - video
+    - audio
+    - soundtrack
+    schema:
+      type: number
+      minimum: 0
+      maximum: 1
+    default: 1
+  use_tags:
+  - start
+  - end
+  - keyframe
+  - character
+  - look
+  - motion
+  - source
+  - mask
+  - voice
+  - layout
 documentation:
   kind: skill
   path: docs/SKILL.md
@@ -94,6 +120,8 @@ resources:
   path: docs/retake/checklist.md
 - kind: documentation
   path: docs/pack-readme.md
+- kind: documentation
+  path: docs/use-tags.md
 - kind: profile
   path: workflows/profiles/native-v1.yaml
 - kind: profile
