@@ -41,6 +41,7 @@ installed, reads media, calls a model or touches a GPU.
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 import unittest
@@ -55,7 +56,12 @@ if str(ROOT) not in sys.path:
 
 from h3 import timing_fixture as tf  # noqa: E402
 from h3.generation import still_chunk  # noqa: E402
-from h3.timing import H3_FPS, smallest_h3_run_at_least  # noqa: E402
+from h3.timing import (  # noqa: E402
+    H3_FPS,
+    ContinuationTimingError,
+    frame_index,
+    smallest_h3_run_at_least,
+)
 
 # --- The V1 slice -----------------------------------------------------------
 RATE = 48000
@@ -88,13 +94,18 @@ def linear_map(canvas: int, sampled: int | None = None, *, padding: str = "none"
 
 
 def declaration(**overrides) -> tf.TimingDeclaration:
+    """The producer's declaration. ``rate`` is the timebase rate, never
+    ``observation_resolution`` (RS1.4)."""
+
     fields = {"id": "kick_events_v1", "kind": "events", "quantity": "kick_onset",
-              "time_authority": tf.DECODED_AUDIO, "observation_resolution": RATE}
+              "time_authority": tf.DECODED_AUDIO, "rate": Fraction(RATE)}
     return tf.TimingDeclaration(**{**fields, **overrides})
 
 
-def target(reduction: str = "mean", *, lowering: str = "scalar_per_h3_group") -> tf.TimingTarget:
-    return tf.TimingTarget(name="dials.value@1", reduction=reduction, lowering=lowering)
+def target(reduction: str = "mean", *, lowering: str = "scalar_per_h3_group",
+           event_assignment: str = "floor") -> tf.TimingTarget:
+    return tf.TimingTarget(name="dials.value@1", reduction=reduction, lowering=lowering,
+                           event_assignment=event_assignment)
 
 
 def clock(**overrides) -> tf.TimingClock:
@@ -113,10 +124,14 @@ def project(events=KICKS, *, decl=None, tgt=None, clk=None, frame_map=None) -> t
 
 
 def canvas_of(tick: int, *, clk=None) -> int:
-    """The canvas frame a tick lands on, recomputed here from the declared clock."""
+    """The canvas frame a tick lands on, recomputed here from the declared clock.
 
-    value = Fraction(tick) * (clock() if clk is None else clk).canvas_fps \
-        * (clock() if clk is None else clk).speed / RATE
+    A faster clip reaches a canvas frame sooner, so the placement divides by the
+    speed — the same direction the colour consumer uses (RS1.4).
+    """
+
+    active = clock() if clk is None else clk
+    value = Fraction(tick) * active.canvas_fps / (Fraction(RATE) * active.speed)
     return value.numerator // value.denominator
 
 
@@ -133,7 +148,7 @@ class V1SliceTests(unittest.TestCase):
     def test_sample_17000_is_frame_8_5_and_floor_reaches_group_2_where_half_up_reaches_3(self):
         self.assertEqual(Fraction(17000, RATE) * H3_FPS, Fraction(17, 2))
         self.assertEqual(canvas_of(17000), 8)
-        half_up = project(KICKS, decl=declaration(event_assignment="half_up"))
+        half_up = project(KICKS, tgt=target(event_assignment="half_up"))
         self.assertEqual([(cell.cell, cell.lineage) for cell in half_up.fired()],
                          [(1, ("k1", "k2")), (3, ("k3",))])
 
@@ -209,15 +224,17 @@ class AuthorityRefusalTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, code)
 
     def test_a_constant_speed_other_than_one_scales_the_placement(self):
+        # A 2x clip reaches H3 frame 4 for sample 17,000 (the colour consumer reads
+        # canvas 8.5 at 48 fps -> H3 4); a 1/2x clip reaches H3 frame 17.
         frame_map = linear_map(24)
         slow = project(KICKS, clk=clock(speed=Fraction(1, 2)), frame_map=frame_map)
         fast = project(KICKS, clk=clock(speed=Fraction(2)), frame_map=frame_map)
-        self.assertEqual(canvas_of(17000, clk=clock(speed=Fraction(1, 2))), 4)
-        self.assertEqual(canvas_of(17000, clk=clock(speed=Fraction(2))), 17)
+        self.assertEqual(canvas_of(17000, clk=clock(speed=Fraction(1, 2))), 17)
+        self.assertEqual(canvas_of(17000, clk=clock(speed=Fraction(2))), 4)
         self.assertEqual([(cell.cell, cell.lineage) for cell in slow.fired()],
-                         [(0, ("k1",)), (1, ("k2", "k3"))])
-        self.assertEqual([(cell.cell, cell.lineage) for cell in fast.fired()],
                          [(1, ("k1",)), (2, ("k2",)), (5, ("k3",))])
+        self.assertEqual([(cell.cell, cell.lineage) for cell in fast.fired()],
+                         [(0, ("k1",)), (1, ("k2", "k3"))])
 
 
 class FrameMapTests(unittest.TestCase):
@@ -235,7 +252,7 @@ class FrameMapTests(unittest.TestCase):
 
     def test_a_declared_hold_reads_one_value_and_recovers_a_one_to_one_map(self):
         held = tf.TimeMap(length=4, time_map=(0, 1, 1, 2), arrangement="hold",
-                          groups=host_groups(4), visible=3, holds=(2,))
+                         groups=host_groups(4), visible=3, holds=(1,))
         self.assertEqual(held.readings(), (0, 1, 3))
         event = tf.TimingEvent("a", 2000, 0.5)
         projection = tf.project_timing(declaration(), [event], target=target("peak"),
@@ -420,6 +437,224 @@ class SampledFrameReductionTests(unittest.TestCase):
                          0.25)
         self.assertEqual(project(ReducerTests.COLLIDING, tgt=target("peak")).cell(3).value,
                          0.75)
+
+
+
+# ---------------------------------------------------------------------------
+# The shared vector set: one file, read unchanged by both consumers (RS1.4)
+# ---------------------------------------------------------------------------
+
+VECTORS = json.loads(
+    (Path(__file__).resolve().parent / "fixtures" / "plan149-timing-vectors.json")
+    .read_text(encoding="utf-8")
+)
+
+
+def rate(pair) -> Fraction:
+    return Fraction(pair[0], pair[1])
+
+
+def declaration_from(envelope: dict) -> tf.TimingDeclaration:
+    """The producer's declaration: the tick rate is the declared timebase rate."""
+
+    return tf.TimingDeclaration(
+        id=envelope["id"], kind=envelope["kind"], quantity=envelope["quantity"],
+        time_authority=envelope["time_authority"],
+        rate=rate(envelope["timebase"]["rate"]),
+        observation_resolution=envelope["observation_resolution"])
+
+
+def events_from(envelope: dict) -> tuple[tf.TimingEvent, ...]:
+    return tuple(tf.TimingEvent(str(sample["id"]), sample["at"], sample["value"])
+                 for sample in envelope["events"])
+
+
+def target_from(spec: dict) -> tf.TimingTarget:
+    """The contract fields are shared; the target's name and lowering preset are
+    the consumer's own."""
+
+    return tf.TimingTarget(name=spec["h3"]["target"], reduction=spec["reduction"],
+                           lowering=spec["h3"]["lowering"],
+                           event_assignment=spec["event_assignment"])
+
+
+def clock_from(spec: dict) -> tf.TimingClock:
+    return tf.TimingClock(canvas_fps=rate(spec["canvas_fps"]),
+                          sampled_fps=rate(spec["sampled_fps"]),
+                          speed=rate(spec["speed"]),
+                          constant_speed=spec["constant_speed"], passes=spec["passes"])
+
+
+def map_from(spec: dict) -> tf.TimeMap:
+    length = spec["length"]
+    return tf.TimeMap(length=length, time_map=tuple(range(length)),
+                      arrangement=spec["arrangement"], groups=host_groups(length),
+                      visible=spec["visible"], padding=spec["padding"],
+                      holds=tuple(spec["holds"]))
+
+
+class SharedVectorTests(unittest.TestCase):
+    def test_the_shared_vectors_place_the_same_groups_lineage_and_values(self):
+        for vector in VECTORS["vectors"]:
+            with self.subTest(vector=vector["name"]):
+                envelope = VECTORS["envelopes"][vector["envelope"]]
+
+                projection = tf.project_timing(
+                    declaration_from(envelope), events_from(envelope),
+                    target=target_from(vector["target"]),
+                    clock=clock_from(vector["h3"]["clock"]),
+                    frame_map=map_from(vector["h3"]["frame_map"]))
+                fired = [(cell.cell, list(cell.lineage), round(cell.value, 10))
+                         for cell in projection.fired()]
+                self.assertEqual(fired, [(cell, lineage, round(value, 10))
+                                         for cell, lineage, value in vector["expect"]["groups"]])
+                self.assertEqual(projection.onset_accuracy_claimed,
+                                 vector["expect"]["onset_accuracy_claimed"])
+
+    def test_sample_17000_lands_on_the_same_h3_frame_in_both_consumers(self):
+        for vector in VECTORS["vectors"]:
+            with self.subTest(vector=vector["name"]):
+                envelope = VECTORS["envelopes"][vector["envelope"]]
+                canvas = tf._canvas_frame(declaration_from(envelope),
+                                          target_from(vector["target"]),
+                                          clock_from(vector["h3"]["clock"]), 17000)
+                self.assertEqual(canvas, vector["expect"]["h3_frame_of_17000"])
+
+    def test_the_tick_rate_is_the_timebase_rate_not_the_observation_resolution(self):
+        envelope = VECTORS["envelopes"]["v1_kicks"]
+        declaration = declaration_from(envelope)
+        self.assertEqual(declaration.rate, Fraction(48000))
+        self.assertNotEqual(declaration.rate, declaration.observation_resolution)
+        # Reading `observation_resolution` here would have placed the sample on H3
+        # frame 850 and refused the worked example.
+        self.assertEqual(tf._canvas_frame(declaration, target(), clock(), 17000), 8)
+        misread = replace(declaration, rate=Fraction(declaration.observation_resolution))
+        self.assertEqual(tf._canvas_frame(misread, target(), clock(), 17000), 850)
+
+
+
+class EventAssignmentTests(unittest.TestCase):
+    """RS1.4: the target owns the assignment, the producer owns nothing."""
+
+    def test_the_producer_declares_no_event_assignment(self):
+        envelope = VECTORS["envelopes"]["v1_kicks"]
+        self.assertNotIn("event_assignment", envelope)
+        self.assertNotIn("event_assignment", VECTORS["vectors"][0]["expect"])
+
+    def test_the_target_assignment_places_the_fractional_canvas_frame(self):
+        half_up = project(KICKS, tgt=target(event_assignment="half_up"))
+        self.assertEqual(half_up.event_assignment, "half_up")
+        self.assertEqual(canvas_of(17000), 8)
+        self.assertEqual([cell.cell for cell in half_up.fired()], [1, 3])
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            target(event_assignment="nearest")
+        self.assertEqual(caught.exception.code, tf.UNKNOWN_EVENT_ASSIGNMENT)
+
+
+class RationalRateTests(unittest.TestCase):
+    """RS1.5: both clocks express rational frame rates exactly, never as floats."""
+
+    def test_the_clock_keeps_24000_1001_exact(self):
+        clk = tf.TimingClock(canvas_fps=Fraction(24000, 1001),
+                             sampled_fps=Fraction(24000, 1001))
+        self.assertEqual(clk.canvas_fps, Fraction(24000, 1001))
+        self.assertIsInstance(clk.canvas_fps, Fraction)
+        projection = tf.project_timing(declaration(), KICKS, target=target(), clock=clk,
+                                       frame_map=linear_map(24))
+        self.assertEqual(canvas_of(17000, clk=clk), 8)
+        self.assertEqual([cell.cell for cell in projection.fired()], [1, 2])
+
+    def test_frame_index_accepts_a_rational_grid(self):
+        self.assertEqual(frame_index(Fraction(30 * 1001, 24000), "path",
+                                     fps=Fraction(24000, 1001)), 30)
+        self.assertEqual(frame_index(Fraction(1, 24), "path"), 1)
+        with self.assertRaises(ContinuationTimingError):
+            frame_index(Fraction(1, 50), "path")
+
+    def test_the_shared_rational_vectors_place_every_tick_exactly(self):
+        for vector in VECTORS["rational_rates"]:
+            with self.subTest(vector=vector["name"]):
+                decl = replace(declaration(), rate=rate(vector["rate"]))
+                clk = tf.TimingClock(canvas_fps=rate(vector["canvas_fps"]),
+                                     sampled_fps=rate(vector["canvas_fps"]))
+                self.assertEqual(tf._canvas_frame(decl, target(), clk, vector["tick"]),
+                                 vector["expect_frame"])
+
+
+class FrameMapRuleTests(unittest.TestCase):
+    """RS1.6: one frame-map rule, one code per refusal, padding never fires."""
+    def time_map_of(self, spec: dict, *, holds=()) -> tf.TimeMap:
+        length = len(spec["time_map"])
+        return tf.TimeMap(length=length, time_map=tuple(spec["time_map"]),
+                          arrangement="native", groups=host_groups(length),
+                          visible=spec["visible"], holds=tuple(holds),
+                          canvas_fps=rate(spec["canvas_fps"]),
+                          sampled_fps=rate(spec["sampled_fps"]))
+
+    def test_the_shared_map_vectors_agree_with_the_colour_consumer(self):
+        for vector in VECTORS["frame_maps"]:
+            with self.subTest(vector=vector["name"]):
+                frame_map = self.time_map_of(vector["h3"], holds=vector["holds"])
+                try:
+                    tf.validate_time_map(frame_map)
+                except tf.TimingRefusal as caught:
+                    self.assertEqual(vector["expect"]["status"], "refused")
+                    self.assertEqual(caught.code, vector["expect"]["code"])
+                    self.assertTrue(caught.remedy)
+                    self.assertIn(caught.code, (tf.ONE_TO_MANY_FRAME_MAP,
+                                                 tf.MALFORMED_FRAME_MAP))
+                else:
+                    self.assertEqual(vector["expect"]["status"], "accepted")
+
+    def test_a_48_to_24_many_to_one_map_is_accepted(self):
+        # The sampled clock is finer than the canvas clock, so the host's own rates
+        # derive the repeat: 48 sampled frames per second show 24 canvas frames.
+        spec = next(v for v in VECTORS["frame_maps"] if v["name"] == "48-to-24-many-to-one")
+        frame_map = self.time_map_of(spec["h3"], holds=spec["holds"])
+        self.assertEqual(frame_map.time_map, (0, 0, 1, 1))
+        self.assertTrue(frame_map.rate_derived_repeat(1))
+        self.assertEqual(frame_map.readings(), (0, 2))
+        tf.validate_time_map(frame_map)
+
+    def test_the_refusal_carries_exactly_one_code(self):
+        spec = next(v for v in VECTORS["frame_maps"] if v["name"] == "undeclared-hold-hp4")
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            tf.validate_time_map(self.time_map_of(spec["h3"], holds=spec["holds"]))
+        self.assertEqual(caught.exception.code, tf.ONE_TO_MANY_FRAME_MAP)
+        self.assertNotEqual(caught.exception.code, "malformed_frame_map")
+
+    def test_an_event_past_the_last_visible_canvas_frame_never_fires_in_the_padding_tail(self):
+        visible, sampled = 120, smallest_h3_run_at_least(120)
+        frame_map = tf.TimeMap(length=sampled, time_map=tuple(range(sampled)),
+                               arrangement="continuation", groups=host_groups(sampled),
+                               visible=visible, padding="trim_tail")
+        self.assertEqual((visible, sampled), (120, 124))
+        # Sample 60.5 s of 48 kHz is canvas frame 121 of a 120-frame clip: it clamps
+        # onto canvas frame 119 and fires there, never in the four-frame padding tail.
+        late = tf.TimingEvent("late", 2_904_000, 1.0)
+        projection = tf.project_timing(declaration(), [late], target=target("peak"),
+                                       clock=clock(), frame_map=frame_map)
+        # The 120 visible canvas frames are groups 0-35 (group 35 is the single
+        # frame 119); the clamp lands the event there and never in the padding tail.
+        self.assertEqual([(cell.cell, cell.sampled_frames) for cell in projection.fired()],
+                         [(35, (119,))])
+        self.assertEqual(len(projection.cells), 37)
+        self.assertEqual(projection.cells[36].sampled_frames, (120, 121, 122, 123))
+        self.assertEqual(projection.cells[36].lineage, ())
+
+    def test_a_past_the_end_event_is_clamped_rather_than_refused_as_malformed(self):
+        frame_map = linear_map(24)
+        late = tf.TimingEvent("late", 2_000_000, 1.0)
+        projection = tf.project_timing(declaration(), [late], target=target("peak"),
+                                       clock=clock(), frame_map=frame_map)
+        self.assertEqual([(cell.cell, cell.lineage) for cell in projection.fired()],
+                         [(7, ("late",))])
+        self.assertEqual(frame_map.outside, "clamp")
+        refused = replace(frame_map, outside="refuse")
+        with self.assertRaises(tf.TimingRefusal) as caught:
+            tf.project_timing(declaration(), [late], target=target("peak"),
+                              clock=clock(), frame_map=refused)
+        self.assertEqual(caught.exception.code, tf.MALFORMED_FRAME_MAP)
 
 
 if __name__ == "__main__":  # pragma: no cover - the card runs pytest

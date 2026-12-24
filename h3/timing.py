@@ -26,20 +26,30 @@ class ContinuationTimingError(ValueError):
     """A continuation cannot be represented by the pinned H3 graph."""
 
 
-def frame_index(seconds: Fraction | int | float | str, path: str, *, fps: int = H3_FPS) -> int:
-    """Convert frame-aligned seconds to an integer frame index."""
+def frame_index(
+    seconds: Fraction | int | float | str, path: str, *, fps: Fraction | int = H3_FPS
+) -> int:
+    """Convert frame-aligned seconds to an integer frame index.
 
+    ``fps`` is an exact rational grid, so a rate like ``24000/1001`` is expressible
+    without a float approximation (RS1.5) — ``Fraction(30 * 1001, 24000)`` is
+    exactly frame 30 of that grid.
+    """
+
+    grid = Fraction(fps)
+    if grid <= 0:
+        raise ContinuationTimingError(f"{path} must name a positive rational frame rate")
     # Exact request times never pass through the legacy float projection used
     # by media coverage and v1 callers.
     if not isinstance(seconds, float):
-        frame = Fraction(seconds) * fps
+        frame = Fraction(seconds) * grid
         if frame.denominator == 1:
             return frame.numerator
     else:
-        frame = round(seconds * fps)
-        if abs(frame / fps - seconds) <= 1e-6:
+        frame = round(seconds * grid)
+        if abs(Fraction(frame) / grid - Fraction(seconds)) <= Fraction(1, 10**6):
             return frame
-    raise ContinuationTimingError(f"{path} must be aligned to the selected graph's {fps} fps frame grid")
+    raise ContinuationTimingError(f"{path} must be aligned to the selected graph's {grid} fps frame grid")
 
 
 def is_h3_run(frame_count: int) -> bool:

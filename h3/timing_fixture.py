@@ -120,6 +120,7 @@ __all__ = [
     "NON_CONSTANT_SPEED",
     "ONE_TO_MANY_FRAME_MAP",
     "OPTICAL_FLOW_TIME_AUTHORITY",
+    "OUTSIDE_POLICIES",
     "PADDING_POLICIES",
     "REDUCERS",
     "UNDECLARED_PADDING_POLICY",
@@ -155,7 +156,7 @@ UNKNOWN_TIME_AUTHORITY = "unknown_time_authority"
 NON_CONSTANT_SPEED = "non_constant_speed"
 MULTIPLE_PASSES = "multiple_passes"
 MALFORMED_FRAME_MAP = "malformed_frame_map"
-ONE_TO_MANY_FRAME_MAP = "one_to_many_canvas_to_sampled_map"
+ONE_TO_MANY_FRAME_MAP = "frame_map_not_one_to_one"
 UNDECLARED_PADDING_POLICY = "undeclared_padding_policy"
 MALFORMED_GROUPING = "malformed_grouping"
 AMBIGUOUS_GROUPING = "ambiguous_grouping"
@@ -242,6 +243,12 @@ sample at 17,000 of 48 kHz is frame 8.5, which floors to H3 group 2."""
 PADDING_POLICIES: tuple[str, ...] = ("none", "trim_tail")
 """How sampled frames past the visible canvas are accounted for. Never inferred."""
 
+OUTSIDE_POLICIES: tuple[str, ...] = ("clamp", "refuse")
+"""What a sample outside the map's canvas does. ``clamp`` places it on the last
+visible canvas frame; ``refuse`` rejects it. v1 clamps by default, because a map is
+malformed when it cannot place a *visible* canvas frame, not when a sample lands
+past its end (RS1.6). Never inferred: the map declares it."""
+
 
 def validate_time_authority(authority: str) -> str:
     """Return the admission the declared authority earns, or refuse by name."""
@@ -293,50 +300,69 @@ class TimingDeclaration:
 
     Only the declaration is read: the consumer never inspects the producer's type,
     module or action name to decide whether sync is possible.
+
+    ``rate`` is the signal's declared ``timebase`` rate and is the **only** tick
+    rate: the worked example places the 48 kHz sample at 17,000 on canvas frame
+    8.5. ``observation_resolution`` is the producer's own observation grid, never
+    the tick rate (RS1.4) — read as the tick rate it put the same sample on canvas
+    frame 850 and refused the worked example outright.
     """
 
     id: str
     kind: str
     quantity: str
     time_authority: str
-    observation_resolution: int
-    event_assignment: str = "floor"
+    rate: Fraction
+    observation_resolution: int = 1
 
     def __post_init__(self) -> None:
         if self.kind not in ("events", "curve"):
             raise TimingRefusal(UNKNOWN_SIGNAL_KIND, f"declared kind={self.kind!r}",
                                 "declare 'events' or 'curve'")
-        if self.event_assignment not in EVENT_ASSIGNMENTS:
+        if not isinstance(self.rate, Fraction) or self.rate <= 0:
             raise TimingRefusal(
-                UNKNOWN_EVENT_ASSIGNMENT,
-                f"declared event_assignment={self.event_assignment!r}",
-                "declare one of " + ", ".join(EVENT_ASSIGNMENTS),
+                MALFORMED_DECLARATION,
+                f"rate={self.rate!r}",
+                "declare the positive rational rate of the signal's own timebase",
             )
         if type(self.observation_resolution) is not int or self.observation_resolution < 1:
             raise TimingRefusal(
                 MALFORMED_DECLARATION,
                 f"observation_resolution={self.observation_resolution!r}",
-                "declare a positive integer tick rate for the authority's clock",
+                "declare a positive integer observation grid",
             )
 
 
 @dataclass(frozen=True)
 class TimingClock:
-    """The host clock. v1 exact sync needs a constant positive speed and one pass."""
+    """The host clock. v1 exact sync needs a constant positive speed and one pass.
 
-    canvas_fps: int
-    sampled_fps: int
+    Both frame rates are **exact rationals**, so ``24000/1001`` is expressible
+    without a float approximation (RS1.5). ``speed`` is a positive rational
+    playback rate: a faster clip reaches a canvas frame sooner, so the placement
+    multiplies by it.
+    """
+
+    canvas_fps: Fraction | int
+    sampled_fps: Fraction | int
     speed: Fraction = Fraction(1)
     constant_speed: bool = True
     passes: int = 1
 
     def __post_init__(self) -> None:
-        if type(self.canvas_fps) is not int or type(self.sampled_fps) is not int \
-                or self.canvas_fps < 1 or self.sampled_fps < 1:
+        for name in ("canvas_fps", "sampled_fps"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, Fraction)):
+                raise TimingRefusal(
+                    MALFORMED_CLOCK, f"{name}={value!r}",
+                    "declare an exact positive rational frame rate",
+                )
+            object.__setattr__(self, name, Fraction(value))
+        if self.canvas_fps <= 0 or self.sampled_fps <= 0:
             raise TimingRefusal(
                 MALFORMED_CLOCK,
                 f"canvas_fps={self.canvas_fps!r} sampled_fps={self.sampled_fps!r}",
-                "declare positive integer frame rates",
+                "declare positive rational frame rates",
             )
         if not self.constant_speed or self.speed <= 0:
             raise TimingRefusal(
@@ -365,9 +391,13 @@ class TimeMap:
     pack's existing ``time_map`` direction (``length`` counts sampled frames and
     includes the internal trim tail). ``groups`` is the host's own H3 grouping of
     sampled frames: a tuple of sampled-frame tuples covering ``0..length-1`` once
-    each. A repeat of a canvas target is admissible only where it is **declared** —
-    a hold (``holds``) or the native ``trim_tail`` padding — and the consumer
-    refuses any other one-to-many map before it samples anything (T33).
+    each.
+
+    One canvas frame may be shown by several sampled frames only where the host's
+    own rates derive the repeat (the sampled clock is finer than the canvas clock)
+    or where the producer declares a hold (``holds``) — one rule, shared with the
+    colour consumer through the same vector set (RS1.6). Every other repeat is
+    refused before anything is sampled.
     """
 
     length: int
@@ -377,12 +407,30 @@ class TimeMap:
     visible: int | None = None
     padding: str = "none"
     holds: tuple[int, ...] = ()
+    canvas_fps: Fraction | int = 24
+    sampled_fps: Fraction | int = 24
+    outside: str = "clamp"
 
     @property
     def visible_frames(self) -> int:
         """Canvas frames the renderer shows (the sampled tail is padding)."""
 
         return self.visible if self.visible is not None else max(self.time_map) + 1
+
+    def canvas_at(self, sampled: int) -> int:
+        """The canvas frame the host's declared rates derive for a sampled frame."""
+
+        value = Fraction(sampled) * Fraction(self.canvas_fps) / Fraction(self.sampled_fps)
+        return value.numerator // value.denominator
+
+    def rate_derived_repeat(self, sampled: int) -> bool:
+        """Whether the host's own rates repeat the previous canvas frame here.
+
+        A sampled clock finer than the canvas clock derives the repeat: 48 sampled
+        frames per second over a 24 fps canvas show every canvas frame twice.
+        """
+
+        return sampled > 0 and self.canvas_at(sampled) == self.canvas_at(sampled - 1)
 
     def reading_for(self, canvas: int) -> int:
         """The sampled frame a canvas frame reads: the first one that shows it.
@@ -448,14 +496,28 @@ def validate_time_map(frame_map: TimeMap) -> None:
         raise TimingRefusal(MALFORMED_FRAME_MAP, f"time_map={frame_map.time_map!r}",
                             "keep the map non-decreasing; a sampled frame cannot rewind the canvas")
 
+    if frame_map.outside not in OUTSIDE_POLICIES:
+        raise TimingRefusal(
+            MALFORMED_FRAME_MAP,
+            f"outside={frame_map.outside!r}",
+            "declare one of " + ", ".join(OUTSIDE_POLICIES),
+        )
+
+    # One canvas frame shown by several sampled frames is admissible only where the
+    # host's rates derive the repeat or the producer declares a hold — the same rule
+    # the colour consumer applies from the other side of the relation (RS1.6). The
+    # refusal carries exactly one code, never two spellings of one condition.
     for sampled, target in enumerate(frame_map.time_map):
-        if sampled and target == frame_map.time_map[sampled - 1] and sampled not in frame_map.holds:
-            raise TimingRefusal(
-                ONE_TO_MANY_FRAME_MAP,
-                f"canvas_frame={target} sampled_frames="
-                f"({frame_map.time_map.index(target)}, {sampled})",
-                "make the map one-to-one, or declare the repeat as a hold or a trim-tail policy",
-            )
+        if not sampled or target != frame_map.time_map[sampled - 1]:
+            continue
+        if frame_map.rate_derived_repeat(sampled) or target in frame_map.holds:
+            continue
+        raise TimingRefusal(
+            ONE_TO_MANY_FRAME_MAP,
+            f"canvas_frame={target} sampled_frames="
+            f"({frame_map.time_map.index(target)}, {sampled})",
+            "declare the repeat as a hold, or let the host's own frame rates derive it",
+        )
 
     visible = frame_map.visible_frames
     padding_entries = [target for target in frame_map.time_map if target >= visible]
@@ -517,6 +579,10 @@ def validate_time_map(frame_map: TimeMap) -> None:
 class TimingTarget:
     """The consumer's target descriptor: what is controlled and how it reduces.
 
+    ``reduction`` and ``event_assignment`` are read from the **target**. The
+    producer never declares how a fractional canvas frame is assigned, and two
+    targets over one signal keep their own reduction (RS1.4).
+
     ``reduction`` is required. It is never defaulted and never read from the
     signal, so two targets over one signal keep their own reductions.
     """
@@ -524,6 +590,7 @@ class TimingTarget:
     name: str
     reduction: str
     lowering: str
+    event_assignment: str = "floor"
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -540,6 +607,12 @@ class TimingTarget:
                 UNKNOWN_LOWERING_PRESET,
                 f"lowering={self.lowering!r}",
                 "declare one of " + ", ".join(LOWERING_PRESETS),
+            )
+        if self.event_assignment not in EVENT_ASSIGNMENTS:
+            raise TimingRefusal(
+                UNKNOWN_EVENT_ASSIGNMENT,
+                f"event_assignment={self.event_assignment!r}",
+                "declare one of " + ", ".join(EVENT_ASSIGNMENTS) + " in the target descriptor",
             )
 
 
@@ -644,14 +717,27 @@ class TimingProjection:
         return tuple(cell for cell in self.cells if not cell.carried)
 
 
-def _canvas_frame(declaration: TimingDeclaration, clock: TimingClock, tick: int) -> int:
-    """Convert one declared tick to a canvas frame with exact rational arithmetic."""
+def _canvas_frame(
+    declaration: TimingDeclaration, target: TimingTarget, clock: TimingClock, tick: int
+) -> int:
+    """Convert one declared tick to a canvas frame with exact rational arithmetic.
 
-    value = Fraction(tick) * clock.canvas_fps * clock.speed / declaration.observation_resolution
-    if declaration.event_assignment == "floor":
+    The tick is on the signal's declared ``timebase`` rate — never on the
+    producer's ``observation_resolution`` — and ``speed`` is a positive playback
+    rate, so a faster clip reaches a canvas frame **sooner** and the placement
+    divides by it: the direction the colour consumer uses, so one sample lands on
+    one frame in both (RS1.4). Exact rational arithmetic throughout: a half frame
+    floors, it never rounds a millisecond.
+    """
+
+    value = (
+        Fraction(tick)
+        * Fraction(clock.canvas_fps)
+        / (declaration.rate * Fraction(clock.speed))
+    )
+    if target.event_assignment == "floor":
         return value.numerator // value.denominator
-    half_up = (2 * value.numerator + value.denominator) // (2 * value.denominator)
-    return half_up
+    return (2 * value.numerator + value.denominator) // (2 * value.denominator)
 
 
 def project_timing(
@@ -672,11 +758,22 @@ def project_timing(
     admission = validate_time_authority(declaration.time_authority)
     validate_time_map(frame_map)
 
+    last_visible = frame_map.visible_frames - 1
     placed: dict[int, list[TimingEvent]] = {}
     for event in sorted(events, key=lambda row: (row.at, row.id)):
-        canvas = _canvas_frame(declaration, clock, event.at)
-        sampled = frame_map.reading_for(canvas)
-        placed.setdefault(sampled, []).append(event)
+        canvas = _canvas_frame(declaration, target, clock, event.at)
+        if canvas > last_visible:
+            # `outside` is declared, never inferred: `clamp` honours the sample on
+            # the last visible canvas frame, so an event past the end still fires —
+            # in a visible cell, never in the padding tail (RS1.6).
+            if frame_map.outside == "refuse":
+                raise TimingRefusal(
+                    MALFORMED_FRAME_MAP,
+                    f"canvas_frame={canvas} visible={frame_map.visible_frames}",
+                    "declare outside='clamp' or place the sample inside the map",
+                )
+            canvas = last_visible
+        placed.setdefault(frame_map.reading_for(canvas), []).append(event)
 
     cells: list[CellValue] = []
     for cell, group in enumerate(frame_map.groups):
@@ -708,7 +805,7 @@ def project_timing(
         lowering=target.lowering,
         admission=admission,
         time_authority=declaration.time_authority,
-        event_assignment=declaration.event_assignment,
+        event_assignment=target.event_assignment,
         onset_accuracy_claimed=admission == EXACT_SYNC,
         initial_value=float(initial_value),
         cells=tuple(cells),

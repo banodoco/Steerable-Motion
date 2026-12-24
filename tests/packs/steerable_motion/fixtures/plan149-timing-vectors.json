@@ -1,0 +1,917 @@
+{
+  "schema": "astrid.signal/candidate-1",
+  "binding_version": 2,
+  "note": [
+    "One vector set the two MOD-4 consumers read unchanged: the deterministic colour",
+    "consumer (astrid-agent tests/packs/rendering/test_audio_reactive_colour.py) and the",
+    "Steerable Motion timing fixture (tests/packs/steerable_motion/test_timing_fixtures.py).",
+    "This copy is byte-identical to the one committed beside the Steerable Motion test.",
+    "It fixes 149 RS1.4 (speed direction, tick rate from timebase.rate, target-owned",
+    "event_assignment, onset claim), RS1.5 (rational frame rates), RS1.6 (one frame-map",
+    "rule: 48-to-24 and a declared hold accepted, one refusal code, a padding-tail event",
+    "and a past-end event clamped not refused) and RS1.7 (unique global group numbers)."
+  ],
+  "envelopes": {
+    "v1_kicks": {
+      "schema": "astrid.signal/candidate-1",
+      "id": "kick_events_v1",
+      "kind": "events",
+      "source": {
+        "digest": "sha256:v1",
+        "stream": "a0",
+        "decode_policy": "pcm_s24le"
+      },
+      "time_authority": "decoded_audio",
+      "timebase": {
+        "rate": [
+          48000,
+          1
+        ],
+        "range": [
+          0,
+          240000
+        ]
+      },
+      "quantity": "kick_onset",
+      "unit": "normalized",
+      "normalization": {
+        "range": [
+          0,
+          240000
+        ],
+        "rule": "min_max"
+      },
+      "observation_resolution": 480,
+      "timing_uncertainty": "unknown",
+      "made_by": {
+        "action": "rhythm.detect",
+        "digest": "sha256:fixture"
+      },
+      "events": [
+        {
+          "id": "k1",
+          "at": 3000,
+          "value": 1.0
+        },
+        {
+          "id": "k2",
+          "at": 8000,
+          "value": 0.4
+        },
+        {
+          "id": "k3",
+          "at": 17000,
+          "value": 1.0
+        }
+      ]
+    },
+    "v1_late_tail": {
+      "schema": "astrid.signal/candidate-1",
+      "id": "kick_events_late_tail",
+      "kind": "events",
+      "source": {
+        "digest": "sha256:v1",
+        "stream": "a0",
+        "decode_policy": "pcm_s24le"
+      },
+      "time_authority": "decoded_audio",
+      "timebase": {
+        "rate": [
+          48000,
+          1
+        ],
+        "range": [
+          0,
+          3000000
+        ]
+      },
+      "quantity": "kick_onset",
+      "unit": "normalized",
+      "normalization": {
+        "range": [
+          0,
+          240000
+        ],
+        "rule": "min_max"
+      },
+      "observation_resolution": 480,
+      "timing_uncertainty": "unknown",
+      "made_by": {
+        "action": "rhythm.detect",
+        "digest": "sha256:fixture"
+      },
+      "events": [
+        {
+          "id": "late",
+          "at": 2904000,
+          "value": 1.0
+        }
+      ]
+    },
+    "v1_late_past_end": {
+      "schema": "astrid.signal/candidate-1",
+      "id": "kick_events_late_past_end",
+      "kind": "events",
+      "source": {
+        "digest": "sha256:v1",
+        "stream": "a0",
+        "decode_policy": "pcm_s24le"
+      },
+      "time_authority": "decoded_audio",
+      "timebase": {
+        "rate": [
+          48000,
+          1
+        ],
+        "range": [
+          0,
+          240000
+        ]
+      },
+      "quantity": "kick_onset",
+      "unit": "normalized",
+      "normalization": {
+        "range": [
+          0,
+          240000
+        ],
+        "rule": "min_max"
+      },
+      "observation_resolution": 480,
+      "timing_uncertainty": "unknown",
+      "made_by": {
+        "action": "rhythm.detect",
+        "digest": "sha256:fixture"
+      },
+      "events": [
+        {
+          "id": "late",
+          "at": 50000,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "vectors": [
+    {
+      "name": "v1-slice",
+      "envelope": "v1_kicks",
+      "target": {
+        "reduction": "mean",
+        "event_assignment": "floor",
+        "colour": {
+          "target": "ffmpeg.audio-reactive-colour@1",
+          "lowering": "events_per_frame"
+        },
+        "h3": {
+          "target": "dials.value@1",
+          "lowering": "scalar_per_h3_group"
+        }
+      },
+      "colour": {
+        "clock": {
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "count": 48,
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "group_sizes": [
+            1,
+            4,
+            4,
+            4,
+            4
+          ],
+          "holds": []
+        }
+      },
+      "h3": {
+        "clock": {
+          "canvas_fps": [
+            24,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "length": 24,
+          "visible": 24,
+          "padding": "none",
+          "arrangement": "native",
+          "holds": []
+        }
+      },
+      "expect": {
+        "groups": [
+          [
+            1,
+            [
+              "k1",
+              "k2"
+            ],
+            0.35
+          ],
+          [
+            2,
+            [
+              "k3"
+            ],
+            0.25
+          ]
+        ],
+        "h3_frame_of_17000": 8,
+        "onset_accuracy_claimed": true
+      }
+    },
+    {
+      "name": "v1-slice-speed-2",
+      "envelope": "v1_kicks",
+      "target": {
+        "reduction": "mean",
+        "event_assignment": "floor",
+        "colour": {
+          "target": "ffmpeg.audio-reactive-colour@1",
+          "lowering": "events_per_frame"
+        },
+        "h3": {
+          "target": "dials.value@1",
+          "lowering": "scalar_per_h3_group"
+        }
+      },
+      "colour": {
+        "clock": {
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            2,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "count": 48,
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "group_sizes": [
+            1,
+            4,
+            4,
+            4,
+            4
+          ],
+          "holds": []
+        }
+      },
+      "h3": {
+        "clock": {
+          "canvas_fps": [
+            24,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            2,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "length": 24,
+          "visible": 24,
+          "padding": "none",
+          "arrangement": "native",
+          "holds": []
+        }
+      },
+      "expect": {
+        "groups": [
+          [
+            0,
+            [
+              "k1"
+            ],
+            1.0
+          ],
+          [
+            1,
+            [
+              "k2",
+              "k3"
+            ],
+            0.35
+          ]
+        ],
+        "h3_frame_of_17000": 4,
+        "onset_accuracy_claimed": true
+      }
+    },
+    {
+      "name": "v1-slice-speed-half",
+      "envelope": "v1_kicks",
+      "target": {
+        "reduction": "mean",
+        "event_assignment": "floor",
+        "colour": {
+          "target": "ffmpeg.audio-reactive-colour@1",
+          "lowering": "events_per_frame"
+        },
+        "h3": {
+          "target": "dials.value@1",
+          "lowering": "scalar_per_h3_group"
+        }
+      },
+      "colour": {
+        "clock": {
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            2
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "count": 48,
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "group_sizes": [
+            1,
+            4,
+            4,
+            4,
+            4
+          ],
+          "holds": []
+        }
+      },
+      "h3": {
+        "clock": {
+          "canvas_fps": [
+            24,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            2
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "length": 24,
+          "visible": 24,
+          "padding": "none",
+          "arrangement": "native",
+          "holds": []
+        }
+      },
+      "expect": {
+        "groups": [
+          [
+            1,
+            [
+              "k1"
+            ],
+            0.25
+          ],
+          [
+            2,
+            [
+              "k2"
+            ],
+            0.1
+          ],
+          [
+            5,
+            [
+              "k3"
+            ],
+            1.0
+          ]
+        ],
+        "h3_frame_of_17000": 17,
+        "onset_accuracy_claimed": true
+      }
+    },
+    {
+      "name": "padding-tail-event",
+      "envelope": "v1_late_tail",
+      "target": {
+        "reduction": "peak",
+        "event_assignment": "floor",
+        "colour": {
+          "target": "ffmpeg.audio-reactive-colour@1",
+          "lowering": "events_per_frame"
+        },
+        "h3": {
+          "target": "dials.value@1",
+          "lowering": "scalar_per_h3_group"
+        }
+      },
+      "colour": {
+        "clock": {
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "count": 240,
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "group_sizes": [
+            1,
+            4,
+            4,
+            4,
+            4
+          ],
+          "holds": []
+        }
+      },
+      "h3": {
+        "clock": {
+          "canvas_fps": [
+            24,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "length": 124,
+          "visible": 120,
+          "padding": "trim_tail",
+          "arrangement": "continuation",
+          "holds": []
+        }
+      },
+      "expect": {
+        "groups": [
+          [
+            35,
+            [
+              "late"
+            ],
+            1.0
+          ]
+        ],
+        "h3_frame_of_17000": 8,
+        "onset_accuracy_claimed": true
+      }
+    },
+    {
+      "name": "past-end-event",
+      "envelope": "v1_late_past_end",
+      "target": {
+        "reduction": "peak",
+        "event_assignment": "floor",
+        "colour": {
+          "target": "ffmpeg.audio-reactive-colour@1",
+          "lowering": "events_per_frame"
+        },
+        "h3": {
+          "target": "dials.value@1",
+          "lowering": "scalar_per_h3_group"
+        }
+      },
+      "colour": {
+        "clock": {
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "count": 48,
+          "canvas_fps": [
+            48,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "group_sizes": [
+            1,
+            4,
+            4,
+            4,
+            4
+          ],
+          "holds": []
+        }
+      },
+      "h3": {
+        "clock": {
+          "canvas_fps": [
+            24,
+            1
+          ],
+          "sampled_fps": [
+            24,
+            1
+          ],
+          "speed": [
+            1,
+            1
+          ],
+          "constant_speed": true,
+          "passes": 1
+        },
+        "frame_map": {
+          "length": 24,
+          "visible": 24,
+          "padding": "none",
+          "arrangement": "native",
+          "holds": []
+        }
+      },
+      "expect": {
+        "groups": [
+          [
+            7,
+            [
+              "late"
+            ],
+            1.0
+          ]
+        ],
+        "h3_frame_of_17000": 8,
+        "onset_accuracy_claimed": true
+      }
+    }
+  ],
+  "rational_rates": [
+    {
+      "name": "30000-1001-frame-index",
+      "tick": 30,
+      "rate": [
+        30000,
+        1001
+      ],
+      "canvas_fps": [
+        30000,
+        1001
+      ],
+      "expect_frame": 30
+    },
+    {
+      "name": "44100-at-24000-1001-just-below-a-boundary",
+      "tick": 1839,
+      "rate": [
+        44100,
+        1
+      ],
+      "canvas_fps": [
+        24000,
+        1001
+      ],
+      "expect_frame": 0
+    },
+    {
+      "name": "44100-at-24000-1001-just-above-a-boundary",
+      "tick": 1840,
+      "rate": [
+        44100,
+        1
+      ],
+      "canvas_fps": [
+        24000,
+        1001
+      ],
+      "expect_frame": 1
+    }
+  ],
+  "frame_maps": [
+    {
+      "name": "one-to-one",
+      "colour": {
+        "canvas_to_sampled": {
+          "0": [
+            0
+          ],
+          "1": [
+            1
+          ],
+          "2": [
+            2
+          ],
+          "3": [
+            3
+          ]
+        },
+        "canvas_fps": [
+          48,
+          1
+        ],
+        "sampled_fps": [
+          24,
+          1
+        ]
+      },
+      "h3": {
+        "time_map": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "visible": 4,
+        "canvas_fps": [
+          24,
+          1
+        ],
+        "sampled_fps": [
+          24,
+          1
+        ]
+      },
+      "holds": [],
+      "expect": {
+        "status": "accepted"
+      }
+    },
+    {
+      "name": "48-to-24-many-to-one",
+      "colour": {
+        "canvas_to_sampled": {
+          "0": [
+            0
+          ],
+          "1": [
+            0
+          ],
+          "2": [
+            1
+          ],
+          "3": [
+            1
+          ]
+        },
+        "canvas_fps": [
+          48,
+          1
+        ],
+        "sampled_fps": [
+          24,
+          1
+        ]
+      },
+      "h3": {
+        "time_map": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "visible": 2,
+        "canvas_fps": [
+          24,
+          1
+        ],
+        "sampled_fps": [
+          48,
+          1
+        ]
+      },
+      "holds": [],
+      "expect": {
+        "status": "accepted"
+      }
+    },
+    {
+      "name": "declared-hold-hp4",
+      "colour": {
+        "canvas_to_sampled": {
+          "0": [
+            0
+          ],
+          "1": [
+            1,
+            2
+          ],
+          "2": [
+            3
+          ]
+        },
+        "canvas_fps": [
+          48,
+          1
+        ],
+        "sampled_fps": [
+          48,
+          1
+        ]
+      },
+      "h3": {
+        "time_map": [
+          0,
+          1,
+          1,
+          2
+        ],
+        "visible": 3,
+        "canvas_fps": [
+          24,
+          1
+        ],
+        "sampled_fps": [
+          24,
+          1
+        ]
+      },
+      "holds": [
+        1
+      ],
+      "expect": {
+        "status": "accepted"
+      }
+    },
+    {
+      "name": "undeclared-hold-hp4",
+      "colour": {
+        "canvas_to_sampled": {
+          "0": [
+            0
+          ],
+          "1": [
+            1,
+            2
+          ],
+          "2": [
+            3
+          ]
+        },
+        "canvas_fps": [
+          48,
+          1
+        ],
+        "sampled_fps": [
+          48,
+          1
+        ]
+      },
+      "h3": {
+        "time_map": [
+          0,
+          1,
+          1,
+          2
+        ],
+        "visible": 3,
+        "canvas_fps": [
+          24,
+          1
+        ],
+        "sampled_fps": [
+          24,
+          1
+        ]
+      },
+      "holds": [],
+      "expect": {
+        "status": "refused",
+        "code": "frame_map_not_one_to_one"
+      }
+    },
+    {
+      "name": "skipped-canvas-frame",
+      "colour": {
+        "canvas_to_sampled": {
+          "0": [
+            0
+          ],
+          "2": [
+            1
+          ]
+        },
+        "canvas_fps": [
+          48,
+          1
+        ],
+        "sampled_fps": [
+          48,
+          1
+        ]
+      },
+      "h3": {
+        "time_map": [
+          0,
+          2
+        ],
+        "visible": 3,
+        "canvas_fps": [
+          24,
+          1
+        ],
+        "sampled_fps": [
+          24,
+          1
+        ]
+      },
+      "holds": [],
+      "expect": {
+        "status": "refused",
+        "code": "malformed_frame_map"
+      }
+    }
+  ]
+}
