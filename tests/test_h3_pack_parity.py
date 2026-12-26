@@ -182,6 +182,7 @@ def make_facts():
         probe_streams=probe_streams,
         fill_filter=fill_filter,
         invocation_error=ValueError,
+        bind_deployment_seal=dict,  # Local parity has no machine or baked image.
         build_transport=lambda **kw: {"transport": "parity-fake", "keys": sorted(kw)},
         remote_build_transport=lambda **kw: {"transport": "parity-fake-remote", "keys": sorted(kw)},
         extension_facts={},
