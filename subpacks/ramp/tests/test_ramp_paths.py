@@ -41,6 +41,7 @@ from ramp_paths import (
     attention_paths,
     build_bias,
     frame_fractions,
+    host_supports_weighted_partition,
     is_neutral,
     log_strength,
     merge_weights,
@@ -77,6 +78,9 @@ class Term:
     # The host's single-owner partition opt-in, keyword-only as the host declares it.
     partitioned: bool = field(default=False, kw_only=True)
 
+    # The host's weighted partition opt-in, keyword-only as the host declares it.
+    weighted_partition: bool = field(default=False, kw_only=True)
+
     def __post_init__(self):
         if self.mode not in MODES:
             raise ValueError(f"{self.mode!r} is not a write on the attention resource; "
@@ -88,6 +92,11 @@ class Term:
                 self.mode != "share" or self.joint is not None or not 0 <= self.amount < 1):
             raise ValueError(f"{self.control}: a partition requires disjoint shares "
                              "with gains in [0, 1)")
+        if type(self.weighted_partition) is not bool or self.weighted_partition and (
+                self.partitioned or self.mode != "share" or self.joint is not None
+                or self.amount < 0):
+            raise ValueError(f"{self.control}: a weighted partition requires disjoint "
+                             "shares with non-negative gains")
 
 
 class Broker:
@@ -433,6 +442,27 @@ def partition_weights(weights, shares):
             for i in range(len(weights))]
 
 
+def weighted_partition_weights(weights, shares):
+    """A faithful mirror of ``attention_broker._weighted_partition_weights``.
+
+    Hold each below-one reduction against the one baseline and split the residual
+    between recipients — a gain of one or more, and every unheld row — by their
+    weighted baseline; when nothing is free, only the held mass renormalizes.
+    """
+    gain = {row: value for rows, value in shares for row in rows}
+    total = math.fsum(weights)
+    natural = [weight / total if total else 0.0 for weight in weights]
+    weighted = [value * gain.get(i, 1.0) for i, value in enumerate(natural)]
+    held = [value if gain.get(i, 1.0) < 1.0 else 0.0 for i, value in enumerate(weighted)]
+    free = [value - keep for value, keep in zip(weighted, held)]
+    free_total = math.fsum(free)
+    if not free_total:
+        held_total = math.fsum(held)
+        return [value / held_total if held_total else 0.0 for value in held]
+    spread = max(0.0, 1.0 - math.fsum(held)) / free_total
+    return [keep + value * spread for keep, value in zip(held, free)]
+
+
 def _host_broker():
     """The real host broker, when a checkout named in the environment is importable.
 
@@ -465,7 +495,8 @@ def compose_declaration(terms, rows):
         layout = host.PackedLayout(rows=rows, blocks={str(row): (row,) for row in range(rows)})
         declared = tuple(host.AttentionTerm(control=term.control, mode=term.mode, rows=term.rows,
                                             amount=term.amount, joint=term.joint,
-                                            partitioned=term.partitioned)
+                                            partitioned=term.partitioned,
+                                            weighted_partition=term.weighted_partition)
                          for term in terms)
         return list(host.compose(layout, declared, logits=[0.0] * rows))
 
@@ -473,7 +504,9 @@ def compose_declaration(terms, rows):
     # the host's own order: one redistribution per row set, never declaration order
     shares = sorted(((frozenset(term.rows), term.amount) for term in terms if term.mode == "share"),
                     key=lambda share: tuple(sorted(share[0])))
-    if any(term.partitioned for term in terms):
+    if any(term.weighted_partition for term in terms):
+        weights = weighted_partition_weights(weights, shares)
+    elif any(term.partitioned for term in terms):
         weights = partition_weights(weights, shares)
     else:
         for held_rows, gain in shares:
@@ -510,16 +543,51 @@ def test_the_share_declaration_opts_into_the_hosts_partition():
     assert r4(compose_declaration(unmarked, rows=3)) == UNMARKED_SPLIT
 
 
-def test_an_active_anchor_at_gain_one_is_declared_but_never_partitioned():
-    """A gain of exactly 1 is outside the host's [0, 1) partition, and is never dropped."""
+def test_an_active_anchor_at_gain_one_asks_for_the_weighted_partition():
+    """A gain of exactly 1 is outside the [0, 1) partition, so RAMP asks for the weighted one."""
     full = spec(index=1, strength=1.0, late_strength=1.0, outside_strength=0.5)
     assert not is_neutral(full, 0.0)                 # active, though its gain is exactly 1
     term, = AnchorAttention([full], rows={("Picture", 1): (0,)}).declaration(Broker)
     assert (term.mode, term.amount, term.partitioned) == ("share", 1.0, False)
-    # the host refuses a control that mixes a partition with an unpartitioned
-    # share, so a control carrying such a gain asks for no partition at all
+    assert term.weighted_partition is True
+    # a full-strength gain beside a fractional one: every term asks for the same
+    # weighted partition, never the single-owner one, and none is dropped
     mixed = [full, spec(index=2, strength=0.4, late_strength=0.4)]
     declaration = AnchorAttention(mixed, rows={("Picture", 1): (0,),
                                                ("Picture", 2): (1,)}).declaration(Broker)
     assert [t.partitioned for t in declaration] == [False, False]
+    assert [t.weighted_partition for t in declaration] == [True, True]
     assert [t.amount for t in declaration] == pytest.approx([0.4, 1.0])
+
+
+def test_a_host_without_the_weighted_opt_in_is_refused_before_the_run():
+    """A host that predates the mode cannot honour it, so RAMP refuses — no silent fallback."""
+    mixed = [spec(index=1, strength=1.0, late_strength=1.0, outside_strength=0.5),
+             spec(index=2, strength=0.4, late_strength=0.4)]
+    caller = AnchorAttention(mixed, rows={("Picture", 1): (0,), ("Picture", 2): (1,)})
+
+    @dataclass(frozen=True)
+    class LegacyTerm:
+        control: str
+        mode: str
+        rows: tuple
+        amount: float = 0.0
+        joint: str | None = None
+        partitioned: bool = field(default=False, kw_only=True)
+
+    class LegacyBroker:
+        AttentionTerm = LegacyTerm
+
+    assert not host_supports_weighted_partition(LegacyBroker())
+    calls = []
+
+    def executor(options):
+        calls.append(options)
+        return "ran"
+
+    with pytest.raises(AnchorBrokerError) as caught:
+        caller.wrapper(executor, {BROKER_KEY: LegacyBroker()})
+    message = str(caught.value)
+    assert calls == []                                  # refused before the run is entered
+    assert CONTROL in message                           # the control that asked
+    assert message.count(BROKER_REMEDY) == 1            # one remedy, not a list

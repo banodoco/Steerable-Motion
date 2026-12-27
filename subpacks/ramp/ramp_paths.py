@@ -58,6 +58,17 @@ VERBS = {"share": "share", "multiplier": "pull"}
 BROKER_REMEDY = "install the host H3 attention broker so Apply RAMP can declare its share"
 
 
+def host_supports_weighted_partition(broker) -> bool:
+    """True when the host's own term class takes the ``weighted_partition`` keyword.
+
+    The host hands RAMP its own term class on ``transformer_options``; a host
+    that predates the weighted opt-in declares no such field, so RAMP can neither
+    request the mode nor have it honoured.  RAMP reads the class it was handed,
+    never a copy and never a host module.
+    """
+    return "weighted_partition" in getattr(broker.AttentionTerm, "__dataclass_fields__", {})
+
+
 class AnchorLayoutError(ValueError):
     """A conditioning layout RAMP cannot map, refused rather than guessed."""
 
@@ -457,14 +468,16 @@ class AnchorAttention:
         skips RAMP for that step (README §3), and a reference with no rows
         declares nothing (README §4) and is reported once.
 
-        Every declared ``share`` opts into the host's single-owner partition, so
-        the freed mass moves once against one baseline and only to rows no anchor
-        holds — the split RAMP's own ``merge_weights`` computes.  The host admits
-        a partition only while every gain is in ``[0, 1)`` and refuses a control
-        that mixes a partitioned share with an unpartitioned one, so a control
-        carrying a gain of exactly ``1`` (an active anchor at full strength)
-        declares every one of its terms, unpartitioned: RAMP still declares the
-        ``share``, and the host composes it unchanged rather than dropping it.
+        Every declared ``share`` opts into the host's single-owner partition while
+        every gain is in ``[0, 1)``, so the freed mass moves once against one
+        baseline and only to rows no anchor holds — the split RAMP's own
+        ``merge_weights`` computes.  A mixed declaration — a full-strength anchor
+        at gain ``1`` beside fractional ones — is outside that partition, so RAMP
+        asks for the host's explicit *weighted* partition instead: each reduction
+        is held against the one baseline and the residual is split between the
+        remaining recipients by their weighted baseline.  A host that cannot
+        declare the weighted mode is refused here, before the run, with the one
+        remedy rather than silently composing an unpartitioned row.
         """
         by_gain: dict = {}
         for spec in self.anchors:
@@ -479,10 +492,22 @@ class AnchorAttention:
                 continue
             by_gain.setdefault(self.gain(spec), set()).update(spans)
         gains = sorted(by_gain.items(), key=lambda term: term[0])
-        partitioned = VERBS[self.scale] == "share" and all(0.0 <= gain < 1.0 for gain, _ in gains)
-        return tuple(broker.AttentionTerm(control=CONTROL, mode=VERBS[self.scale],
+        if VERBS[self.scale] != "share":
+            return tuple(broker.AttentionTerm(control=CONTROL, mode="pull",
+                                              rows=tuple(sorted(rows)), amount=gain)
+                         for gain, rows in gains)
+        if all(0.0 <= gain < 1.0 for gain, _ in gains):
+            return tuple(broker.AttentionTerm(control=CONTROL, mode="share",
+                                              rows=tuple(sorted(rows)), amount=gain,
+                                              partitioned=True)
+                         for gain, rows in gains)
+        if not host_supports_weighted_partition(broker):
+            raise AnchorBrokerError(
+                f"RAMP: the host attention broker declares no weighted partition for a "
+                f"mixed-gain share of {CONTROL}; {BROKER_REMEDY}")
+        return tuple(broker.AttentionTerm(control=CONTROL, mode="share",
                                           rows=tuple(sorted(rows)), amount=gain,
-                                          partitioned=partitioned)
+                                          weighted_partition=True)
                      for gain, rows in gains)
 
     def wrapper(self, executor, transformer_options):
