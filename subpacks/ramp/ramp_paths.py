@@ -456,6 +456,15 @@ class AnchorAttention:
         host resolves those rows against its packed layout.  A neutral anchor
         skips RAMP for that step (README §3), and a reference with no rows
         declares nothing (README §4) and is reported once.
+
+        Every declared ``share`` opts into the host's single-owner partition, so
+        the freed mass moves once against one baseline and only to rows no anchor
+        holds — the split RAMP's own ``merge_weights`` computes.  The host admits
+        a partition only while every gain is in ``[0, 1)`` and refuses a control
+        that mixes a partitioned share with an unpartitioned one, so a control
+        carrying a gain of exactly ``1`` (an active anchor at full strength)
+        declares every one of its terms, unpartitioned: RAMP still declares the
+        ``share``, and the host composes it unchanged rather than dropping it.
         """
         by_gain: dict = {}
         for spec in self.anchors:
@@ -469,9 +478,12 @@ class AnchorAttention:
                             "that anchor is skipped.")
                 continue
             by_gain.setdefault(self.gain(spec), set()).update(spans)
+        gains = sorted(by_gain.items(), key=lambda term: term[0])
+        partitioned = VERBS[self.scale] == "share" and all(0.0 <= gain < 1.0 for gain, _ in gains)
         return tuple(broker.AttentionTerm(control=CONTROL, mode=VERBS[self.scale],
-                                          rows=tuple(sorted(rows)), amount=gain)
-                     for gain, rows in sorted(by_gain.items(), key=lambda term: term[0]))
+                                          rows=tuple(sorted(rows)), amount=gain,
+                                          partitioned=partitioned)
+                     for gain, rows in gains)
 
     def wrapper(self, executor, transformer_options):
         """Declare RAMP's terms through the host broker, run, and take them back on exit."""

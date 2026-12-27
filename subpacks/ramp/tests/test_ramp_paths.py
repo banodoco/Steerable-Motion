@@ -5,10 +5,11 @@ Run from the subpack root:
     python -m pytest -q tests/test_ramp_paths.py
 
 Fixture evidence only: no worker, no GPU, no upstream node import, no qualified
-generation.  The nine paths the card names are covered in order: neutral
+generation.  The ten paths the card names are covered in order: neutral
 equivalence, four active anchors, keyed wrapper, the broker declaration,
-the temporary declaration, restoration on exception, missing slot, widened math
-and same-worker recovery (plus the pinned layout helpers).
+the temporary declaration, restoration on exception, missing slot, widened math,
+same-worker recovery, and the partitioned declaration (plus the pinned layout
+helpers).
 
 The host broker is stubbed to its public surface
 (``astrid/packs/h3_av/shared/attention_broker.py``: ``AttentionTerm`` and its
@@ -17,7 +18,9 @@ RAMP is a different repository: RAMP never imports the host, and the host
 hands RAMP the object through ``transformer_options['attention_broker']``.
 """
 import math
-from dataclasses import dataclass
+import os
+import sys
+from dataclasses import dataclass, field, replace
 
 import pytest
 
@@ -71,6 +74,8 @@ class Term:
     rows: tuple
     amount: float = 0.0
     joint: str | None = None
+    # The host's single-owner partition opt-in, keyword-only as the host declares it.
+    partitioned: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if self.mode not in MODES:
@@ -78,6 +83,11 @@ class Term:
                              f"the canonical resource carries {MODES}")
         if not self.rows:
             raise ValueError(f"{self.control}: an attention term names the rows it owns")
+        # The host's own refusal: a partition is one control's disjoint shares in [0, 1).
+        if type(self.partitioned) is not bool or self.partitioned and (
+                self.mode != "share" or self.joint is not None or not 0 <= self.amount < 1):
+            raise ValueError(f"{self.control}: a partition requires disjoint shares "
+                             "with gains in [0, 1)")
 
 
 class Broker:
@@ -385,3 +395,131 @@ def test_all_paths_fail_falls_to_widened():
     path, out = run_paths(attention_paths(low=False, kind="approximate"), attempt)
     assert path == "widened" and out == "widened result"
     reset_worker()
+
+
+# --- 10. The partitioned declaration (Plan 151 · OH3-3) ---------------------
+
+#: Two references at RAMP strengths 0.65 and 0.30, plus one packed row no anchor
+#: holds: the reported case, pinned by astrid-agent
+#: ``tests/packs/h3_av/test_partitioned_ramp_parity.py`` at ``695991a56``.
+PARTITION_ROWS = {("Picture", 1): (0,), ("Picture", 2): (1,)}
+PARTITION_ANCHORS = [spec(index=1, strength=0.65, late_strength=0.65),
+                     spec(index=2, strength=0.30, late_strength=0.30)]
+
+#: RAMP's own ``share`` split for the case, and the broker's two unmarked
+#: shares: the pair the opt-in separates (4 dp, total mass 1.0).
+RAMP_SPLIT = (0.2167, 0.1000, 0.6833)
+UNMARKED_SPLIT = (0.3143, 0.1175, 0.5682)
+
+
+def r4(values):
+    """``values`` rounded to four decimal places, as the card states them."""
+    return tuple(round(value, 4) for value in values)
+
+
+def partition_weights(weights, shares):
+    """A faithful mirror of ``attention_broker._partition_weights`` at ``695991a56``.
+
+    Scale held groups against one baseline, then hand the freed mass only to
+    unheld rows; the final normalization in the caller renormalizes held rows if
+    every live row is held.
+    """
+    gain = {row: value for rows, value in shares for row in rows}
+    held = math.fsum(weights[i] * value for i, value in gain.items())
+    free = math.fsum(weight for i, weight in enumerate(weights) if i not in gain)
+    remaining = max(0.0, math.fsum(weights) - held)
+    return [weights[i] * gain[i] if i in gain
+            else ((weights[i] / free) * remaining if free else 0.0)
+            for i in range(len(weights))]
+
+
+def _host_broker():
+    """The real host broker, when a checkout named in the environment is importable.
+
+    ``ASTRID_AGENT_ROOT`` names the checkout and ``ASTRID_RUNTIME_ROOT`` the
+    ``runtime_protocol`` the host imports at load, so no machine-specific path
+    lives here.  RAMP's focused proof has to run without the host, so a missing
+    checkout is the mirror in ``compose_declaration``, not a failure.
+    """
+    for name in ("ASTRID_AGENT_ROOT", "ASTRID_RUNTIME_ROOT"):
+        root = os.environ.get(name)
+        if root and root not in sys.path:
+            sys.path.insert(0, root)
+    try:
+        from astrid.packs.h3_av.shared import attention_broker
+    except ImportError:
+        return None
+    return attention_broker
+
+
+def compose_declaration(terms, rows):
+    """The caller's declared ``terms`` composed over ``rows`` uniform logits.
+
+    The real host broker composes them when its checkout is importable;
+    otherwise the faithful mirror of ``_partition_weights`` and of the host's
+    one-``share`` branch does.  The caller already declares concrete rows, so
+    the host's selector resolution is the identity here.
+    """
+    host = _host_broker()
+    if host is not None:
+        layout = host.PackedLayout(rows=rows, blocks={str(row): (row,) for row in range(rows)})
+        declared = tuple(host.AttentionTerm(control=term.control, mode=term.mode, rows=term.rows,
+                                            amount=term.amount, joint=term.joint,
+                                            partitioned=term.partitioned)
+                         for term in terms)
+        return list(host.compose(layout, declared, logits=[0.0] * rows))
+
+    weights = [1.0] * rows
+    # the host's own order: one redistribution per row set, never declaration order
+    shares = sorted(((frozenset(term.rows), term.amount) for term in terms if term.mode == "share"),
+                    key=lambda share: tuple(sorted(share[0])))
+    if any(term.partitioned for term in terms):
+        weights = partition_weights(weights, shares)
+    else:
+        for held_rows, gain in shares:
+            held = math.fsum(w for i, w in enumerate(weights) if i in held_rows)
+            rest = math.fsum(w for i, w in enumerate(weights) if i not in held_rows)
+            if not rest:
+                continue                        # no mass outside the shared rows to move
+            other = (held + rest - gain * held) / rest if gain < 1 else 1.0
+            weights = [w * (gain if i in held_rows else other) for i, w in enumerate(weights)]
+    total = math.fsum(weights)
+    return [weight / total for weight in weights]
+
+
+def test_the_share_declaration_opts_into_the_hosts_partition():
+    ramp = AnchorAttention(PARTITION_ANCHORS, rows=PARTITION_ROWS)
+    declaration = ramp.declaration(Broker)
+
+    # (a) one share per distinct gain, each marked for the host's partition, in
+    # gain order (the host's own order, never the declaration order)
+    assert [(term.mode, term.rows, term.partitioned) for term in declaration] == [
+        ("share", (1,), True), ("share", (0,), True)]
+    assert [term.amount for term in declaration] == pytest.approx([0.30, 0.65])
+    # the multiplier scale keeps declaring the host's pulls, and never a partition
+    pulls = AnchorAttention(PARTITION_ANCHORS, scale="multiplier", rows=PARTITION_ROWS)
+    assert [(term.mode, term.partitioned) for term in pulls.declaration(Broker)] == [
+        ("pull", False), ("pull", False)]
+
+    # (b) composed by the host, the declared terms reproduce RAMP's own split
+    row = compose_declaration(declaration, rows=3)
+    assert r4(row) == RAMP_SPLIT
+    assert math.isclose(sum(row), 1.0, abs_tol=1e-9)
+    # the opt-in is load-bearing: unmarked, the same terms give the other number
+    unmarked = tuple(replace(term, partitioned=False) for term in declaration)
+    assert r4(compose_declaration(unmarked, rows=3)) == UNMARKED_SPLIT
+
+
+def test_an_active_anchor_at_gain_one_is_declared_but_never_partitioned():
+    """A gain of exactly 1 is outside the host's [0, 1) partition, and is never dropped."""
+    full = spec(index=1, strength=1.0, late_strength=1.0, outside_strength=0.5)
+    assert not is_neutral(full, 0.0)                 # active, though its gain is exactly 1
+    term, = AnchorAttention([full], rows={("Picture", 1): (0,)}).declaration(Broker)
+    assert (term.mode, term.amount, term.partitioned) == ("share", 1.0, False)
+    # the host refuses a control that mixes a partition with an unpartitioned
+    # share, so a control carrying such a gain asks for no partition at all
+    mixed = [full, spec(index=2, strength=0.4, late_strength=0.4)]
+    declaration = AnchorAttention(mixed, rows={("Picture", 1): (0,),
+                                               ("Picture", 2): (1,)}).declaration(Broker)
+    assert [t.partitioned for t in declaration] == [False, False]
+    assert [t.amount for t in declaration] == pytest.approx([0.4, 1.0])
