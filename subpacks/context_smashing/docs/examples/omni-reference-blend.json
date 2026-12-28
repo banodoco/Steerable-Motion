@@ -1,0 +1,198 @@
+{
+  "attempt": "attempt-1",
+  "choices": [
+    "context_smashing.omni_reference_blend"
+  ],
+  "components": [
+    "image",
+    "video"
+  ],
+  "default": {
+    "context_mix": 0.5,
+    "reference_latent_mix": 0.5
+  },
+  "entry": "h3",
+  "host": "steerable_motion",
+  "operation": "context_smashing.omni_reference_blend",
+  "owner": "context_smashing.context_smashing",
+  "pair": {
+    "identity": "d0bed67b4f60",
+    "inputs": [
+      {
+        "identity": "7b76cef8e35e",
+        "output": "omni_a.conditioning",
+        "role": "A"
+      },
+      {
+        "identity": "c39a6486a3b3",
+        "output": "omni_b.conditioning",
+        "role": "B"
+      }
+    ],
+    "roles": {
+      "A": "omni_a",
+      "B": "omni_b"
+    }
+  },
+  "preview": {
+    "controls": {
+      "context_mix": 0.25,
+      "reference_latent_mix": 0.75
+    },
+    "inputs": [
+      {
+        "identity": "7b76cef8e35e",
+        "output": "omni_a.conditioning",
+        "role": "A"
+      },
+      {
+        "identity": "c39a6486a3b3",
+        "output": "omni_b.conditioning",
+        "role": "B"
+      }
+    ],
+    "operation": "context_smashing.omni_reference_blend",
+    "pair": "d0bed67b4f60",
+    "previews": [
+      {
+        "digest": "9ef43b25e2c0",
+        "provider": "context_smashing.omni_reference_blend",
+        "request_digest": "076536ccacde",
+        "revision": "45be7c7242c5",
+        "values": [
+          {
+            "branch": "omni_a",
+            "component": "image",
+            "input_id": "actor",
+            "port": "ref_images.ref_image_0",
+            "slot": "<Picture 1>",
+            "value": {
+              "context_mix": 0.25,
+              "reference_latent_mix": 0.75
+            }
+          }
+        ]
+      },
+      {
+        "digest": "9ef43b25e2c0",
+        "provider": "context_smashing.omni_reference_blend",
+        "request_digest": "37f9ad07b221",
+        "revision": "c18821ee6f70",
+        "values": [
+          {
+            "branch": "omni_b",
+            "component": "image",
+            "input_id": "actor",
+            "port": "ref_images.ref_image_0",
+            "slot": "<Picture 1>",
+            "value": {
+              "context_mix": 0.25,
+              "reference_latent_mix": 0.75
+            }
+          }
+        ]
+      }
+    ],
+    "request_digest": "0d6b6f0ef5ae",
+    "version": 1
+  },
+  "receipt": {
+    "applied": true,
+    "attempt": "attempt-1",
+    "controls": {
+      "context_mix": 0.25,
+      "reference_latent_mix": 0.75
+    },
+    "inputs": [
+      {
+        "identity": "7b76cef8e35e",
+        "output": "omni_a.conditioning",
+        "role": "A"
+      },
+      {
+        "identity": "c39a6486a3b3",
+        "output": "omni_b.conditioning",
+        "role": "B"
+      }
+    ],
+    "mix_report": "Context mix: A=0.750, B=0.250; reference mix: A=0.250, B=0.750\nTokens: A=4, B=6, output=4; B truncated=2, zero-padded=0\nA token layout retained; text=2, visual=2; B tag mismatches=0 (no alignment)\nContext RMS distance: A-B=4, output-A=1, output-B=3\nReference 1 (video) [1, 24, 7, 2, 4] RMS distance: A-B=20, output-A=15, output-B=5\nOne blended conditioning entry. References are not starting latents or pinned frames. RMS measures tensor mixing, not semantic quality.",
+    "node": {
+      "class": "H3ExperimentsOmniReferenceBlend",
+      "commit": "14cc4824d965f7c900b427b4d2d0241c8e7df58c",
+      "repository": "https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git"
+    },
+    "operation": "context_smashing.omni_reference_blend",
+    "pair": "d0bed67b4f60",
+    "report_digest": "681ce29716ec",
+    "request_digest": "0d6b6f0ef5ae"
+  },
+  "revision": "12ab34cd56ef",
+  "saved": [
+    {
+      "binding": {
+        "digest": "9ef43b25e2c0",
+        "operation": "context_smashing.omni_reference_blend",
+        "provider": "context_smashing.omni_reference_blend",
+        "version": 1
+      },
+      "revision": "45be7c7242c5",
+      "values": [
+        {
+          "branch": "omni_a",
+          "component": "image",
+          "input_id": "actor",
+          "occurrence": "occ-actor",
+          "port": "ref_images.ref_image_0",
+          "value": {
+            "context_mix": 0.25,
+            "reference_latent_mix": 0.75
+          }
+        }
+      ]
+    },
+    {
+      "binding": {
+        "digest": "9ef43b25e2c0",
+        "operation": "context_smashing.omni_reference_blend",
+        "provider": "context_smashing.omni_reference_blend",
+        "version": 1
+      },
+      "revision": "c18821ee6f70",
+      "values": [
+        {
+          "branch": "omni_b",
+          "component": "image",
+          "input_id": "actor",
+          "occurrence": "occ-actor",
+          "port": "ref_images.ref_image_0",
+          "value": {
+            "context_mix": 0.25,
+            "reference_latent_mix": 0.75
+          }
+        }
+      ]
+    }
+  ],
+  "schema": {
+    "additionalProperties": false,
+    "properties": {
+      "context_mix": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "reference_latent_mix": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      }
+    },
+    "required": [
+      "context_mix",
+      "reference_latent_mix"
+    ],
+    "type": "object"
+  },
+  "selection_revision": "e9ba33f208a3",
+  "shot_occurrence": "shot-7"
+}

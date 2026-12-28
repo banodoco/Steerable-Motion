@@ -1,7 +1,9 @@
 Context Smashing subpack — upstream attribution
 ===============================================
 
-The Omni Reference Blend arithmetic reproduced by omni_blend.py is ported from:
+The Omni Reference Blend arithmetic reproduced by omni_blend.py is ported, and the
+scoped worker entry comfy_nodes/reference_blend.py and comfy_nodes/reference_curve.py
+are vendored verbatim, from:
 
     ComfyUI-MiniMaxH3-Experiment
     https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment
