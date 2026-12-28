@@ -1,0 +1,110 @@
+# SM-18 Context Smashing: pack `context_smashing`.
+#
+# One public operation, `context_smashing.omni_reference_blend@1`, implemented by
+# one scoped worker node, `H3ExperimentsOmniReferenceBlend`, pinned at
+# Kentskooking/ComfyUI-MiniMaxH3-Experiment 14cc4824. The host reduces the job's
+# two Omni branches `omni_a` and `omni_b` with one `conditioning_pair` lowering
+# before guides, so the node receives two separately encoded singleton values and
+# never the joined handle the staged provider refused. Admission is metadata-only:
+# no provider code is imported to list, admit or bind a job.
+#
+# The two controls travel as one value on each role's placement. The pack-owned
+# adapter (`omni_installed.py`) resolves them, refuses a pair whose roles
+# disagree and captures the applied `mix_report` as the receipt.
+api: 1
+version: "0.1.0"
+status: experimental
+summary: Blend two Omni reference inputs with context and reference-latent mix controls
+example: See docs/SKILL.md#blend-two-inputs.
+effects: none
+sockets: [conditioning_pair]
+nodes:
+- repository: https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git
+  commit: 14cc4824d965f7c900b427b4d2d0241c8e7df58c
+  classes:
+  - H3ExperimentsOmniReferenceBlend
+ports:
+  conditioning_a: CONDITIONING
+  conditioning_b: CONDITIONING
+  conditioning: CONDITIONING
+  mix_report: STRING
+parameters_schema:
+  type: object
+  additionalProperties: false
+  properties: {}
+clocks: {}
+footprint:
+  writes: []
+  requirements: []
+  refuses: []
+  cost: 0
+  node_classes:
+  - H3ExperimentsOmniReferenceBlend
+  noise_mask: false
+dependencies: []
+capabilities:
+  context_smashing.omni_reference_blend:
+    family: Context
+    shared_fields: {}
+    params: {}
+    limits:
+      reason: Two separately encoded singleton Omni inputs only; reference audio, attached soundtracks, pre-applied hooks, control, guides and gating that the blend would discard are refused, never approximated.
+      scope: One reducer of the job's two Omni branches before guides, A's token layout kept and B truncated or zero-padded to it; two constant mix ratios, independent, each in [0, 1], neutral at 0.5.
+      footprint_status: CPU-fixture proven blend arithmetic; the worker node is unmeasured on hardware.
+    conflicts: []
+    node_requirements: []
+    status: compiles
+    source_kind: node_schema
+    source_ref: https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment/blob/14cc4824d965f7c900b427b4d2d0241c8e7df58c/conditioning/reference_blend.py#L37-L110
+    footprint:
+      writes: []
+      requirements: []
+      refuses: []
+      cost: 0
+occurrences:
+- operation: context_smashing.omni_reference_blend
+  version: 1
+  kind: context_smashing.omni_reference_blend
+  caption: Omni Reference Blend
+  components: [image, video]
+  schema:
+    type: object
+    additionalProperties: false
+    required: [context_mix, reference_latent_mix]
+    properties:
+      context_mix:
+        type: number
+        minimum: 0
+        maximum: 1
+      reference_latent_mix:
+        type: number
+        minimum: 0
+        maximum: 1
+  default:
+    context_mix: 0.5
+    reference_latent_mix: 0.5
+actions: []
+intent:
+  line: Blend two Omni reference inputs
+  choose_when: Two compatible Omni inputs A and B should be mixed before generation, with independent context and reference-latent ratios.
+  gives_up: No curve, node installation or silent fallback; a pair whose roles, sources or identity moved is refused.
+templates:
+- context_smashing:omni-reference-blend
+- docs/templates/omni-reference-blend.md
+skill_section: docs/SKILL.md#blend-two-inputs
+lowerings:
+- id: apply
+  socket: conditioning_pair
+  node:
+    repository: https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git
+    commit: 14cc4824d965f7c900b427b4d2d0241c8e7df58c
+    class: H3ExperimentsOmniReferenceBlend
+  pair:
+    a: omni_a
+    b: omni_b
+  inputs:
+    conditioning_a: {source: conditioning_a}
+    conditioning_b: {source: conditioning_b}
+  outputs: [conditioning, mix_report]
+  output: conditioning
+  report: mix_report

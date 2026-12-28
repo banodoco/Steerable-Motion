@@ -1,0 +1,77 @@
+{
+  "schema_version": 3,
+  "pack_api": "2.3",
+  "id": "context_smashing",
+  "name": "Context Smashing",
+  "version": "0.1.0",
+  "status": "experimental",
+  "visibility": "visible",
+  "domain": "generation",
+  "stability": "experimental",
+  "support": "project",
+  "description": "Optional Context Smashing companion for MiniMax H3: blend two Omni reference inputs with the pinned Omni Reference Blend, through one scoped worker node and a strict pack-owned adapter.",
+  "keywords": [
+    "h3",
+    "steering",
+    "context-smashing",
+    "references",
+    "comfyui"
+  ],
+  "permissions": [],
+  "dependencies": {
+    "packs": [
+      "steerable_motion"
+    ]
+  },
+  "agent": {
+    "purpose": "Discover the one Omni Reference Blend operation, its two mix controls and its pinned scoped node.",
+    "do_not_use_for": "Installing unapproved nodes, blending inputs the pair does not verify, or exposing any other H3 Experiments node.",
+    "normal_entrypoints": []
+  },
+  "documentation": {
+    "kind": "skill",
+    "path": "docs/SKILL.md"
+  },
+  "resources": [
+    {
+      "kind": "profile",
+      "path": "node-source.json"
+    },
+    {
+      "kind": "implementation",
+      "path": "omni_blend.py"
+    },
+    {
+      "kind": "implementation",
+      "path": "omni_pair.py"
+    },
+    {
+      "kind": "implementation",
+      "path": "omni_installed.py"
+    },
+    {
+      "kind": "implementation",
+      "path": "comfy_nodes/__init__.py"
+    },
+    {
+      "kind": "implementation",
+      "path": "comfy_nodes/reference_blend.py"
+    },
+    {
+      "kind": "implementation",
+      "path": "comfy_nodes/reference_curve.py"
+    },
+    {
+      "kind": "documentation",
+      "path": "docs/templates/omni-reference-blend.md"
+    },
+    {
+      "kind": "documentation",
+      "path": "docs/examples/omni-reference-blend.json"
+    },
+    {
+      "kind": "extension",
+      "path": "extensions/steerable_motion.provider/context_smashing.yaml"
+    }
+  ]
+}
