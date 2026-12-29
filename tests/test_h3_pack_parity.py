@@ -757,5 +757,144 @@ class GraphParityTests(unittest.TestCase):
         self.assertEqual(result["plan"]["request_digest"], golden["request_digest"])
 
 
+PACK_MODULES = ("h3", "generation", "providers")
+
+
+def _pack_module_names():
+    return [name for name in sys.modules if name.partition(".")[0] in PACK_MODULES]
+
+
+def _load_hooks(root, name):
+    spec = importlib.util.spec_from_file_location(name, root / "extensions" / "vibecomfy.workflows" / "hooks.py")
+    hooks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hooks)
+    return hooks
+
+
+class HookIsolationTests(unittest.TestCase):
+    """Hook calls neither leak engine facts across registries nor run another revision's pack code."""
+
+    def setUp(self):
+        saved = {name: sys.modules[name] for name in _pack_module_names()}
+        path = list(sys.path)
+
+        def restore():
+            for name in _pack_module_names():
+                del sys.modules[name]
+            sys.modules.update(saved)
+            sys.path[:] = path
+        self.addCleanup(restore)
+        self.tmp = Path(tempfile.mkdtemp(prefix="hook-isolation-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        from h3 import engine_facts
+        self.engine_facts = engine_facts
+        previous = engine_facts._INSTALLED
+        engine_facts._INSTALLED = None
+        self.addCleanup(setattr, engine_facts, "_INSTALLED", previous)
+        self.hooks = _load_hooks(ROOT, "steerable_hooks_isolation")
+
+    def _registry(self, label, seen=None, on_probe=None):
+        """Frozen facts labelled ``label``; every engine call records which facts the pack then resolves."""
+        facts = make_facts()
+        facts.label = label
+
+        def observe(name, original):
+            def call(*args, **kwargs):
+                from h3 import engine_facts
+                if seen is not None:
+                    seen.append((label, name, engine_facts.facts().label))
+                if on_probe is not None:
+                    on_probe(name)
+                return original(*args, **kwargs)
+            return call
+
+        class Extension(dict):
+            get = observe("extension_facts", dict.get)
+        facts.extension_facts = Extension()
+        facts.locked_models = observe("locked_models", facts.locked_models)
+        return facts
+
+    def test_interleaved_registries_keep_their_own_facts(self):
+        seen = []
+        b = self._registry("B", seen)
+        nested = []
+        image = self.tmp / "portrait.png"
+        Image.new("RGB", (64, 64), "gray").save(image)
+
+        def from_inside_a(name):
+            if name == "locked_models" and not nested:
+                nested.append(True)
+                self.hooks.capabilities(engine=b)
+                # B's call has returned: A's build must see A again, not B's facts.
+                from h3 import engine_facts
+                seen.append(("A", "after-nested-B", engine_facts.facts().label))
+        a = self._registry("A", seen, from_inside_a)
+
+        self.hooks.capabilities(engine=a)
+        self.hooks.capabilities(engine=b)
+        self.hooks.build({"prompt": "A subject waves.", "image_ref": str(image), "seed": 7}, {}, self.tmp / "job", engine=a)
+        self.hooks.capabilities(engine=b)
+        self.assertEqual({(label, name) for label, name, _ in seen},
+                         {("A", "extension_facts"), ("B", "extension_facts"), ("A", "locked_models"), ("A", "after-nested-B")})
+        self.assertEqual([row for row in seen if row[0] != row[2]], [])
+        self.assertEqual(len(nested), 1)
+
+    def test_failed_job_leaves_no_facts_behind(self):
+        failing = self._registry("A")
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("registry A failed")
+        failing.locked_models = boom
+        failing.custom_node_sources = boom
+        with self.assertRaisesRegex(RuntimeError, "registry A failed"):
+            self.hooks.capabilities(engine=failing)
+        with self.assertRaises(FileNotFoundError):
+            self.hooks.build({"prompt": "x", "image_ref": "missing.png"}, {}, self.tmp / "job", engine=failing)
+        with self.assertRaisesRegex(ValueError, "no generated output"):
+            self.hooks.after_outputs(self.tmp / "job", {}, {}, [], engine=failing, execution_context=object())
+        with self.assertRaisesRegex(RuntimeError, "facts are not installed"):
+            self.engine_facts.facts()
+        with self.assertRaisesRegex(RuntimeError, "facts are not installed"):
+            self.hooks.after_outputs(self.tmp / "job", {}, {}, ["out.mp4"], execution_context=object())
+
+    def test_binding_restores_the_previous_facts(self):
+        host, job = self._registry("host"), self._registry("job")
+        self.engine_facts.install(host)
+        self.hooks.capabilities(engine=job)
+        self.assertIs(self.engine_facts.facts(), host)
+
+    def test_scope_leaves_sys_path_as_found(self):
+        before = list(sys.path)
+        self.hooks.capabilities(engine=self._registry("A"))
+        self.assertEqual(sys.path, before)
+
+    def _pack_copy(self, name):
+        copy = self.tmp / name
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(
+            ".git", "__pycache__", "tests", "subpacks", "docs", "*.pyc"))
+        return copy
+
+    def test_replaced_pack_revision_at_same_path_is_not_reused(self):
+        pack = self._pack_copy("pack")
+        marker = pack / "h3" / "__init__.py"
+        original = marker.read_text(encoding="utf-8")
+
+        def write(revision):
+            marker.write_text(original + f"\nREVISION = {revision!r}\n", encoding="utf-8")
+        hooks = _load_hooks(pack, "steerable_hooks_replaced")
+        # Another checkout's modules are already resident when the hook first runs.
+        self.assertTrue(any(name.partition(".")[0] == "h3" for name in sys.modules))
+        observed = []
+        for revision in ("A", "B", "A", "B"):
+            write(revision)
+            hooks.capabilities(engine=self._registry(revision))
+            self.assertEqual(Path(sys.modules["h3"].__file__).resolve().parent, marker.parent.resolve())
+            observed.append(sys.modules["h3"].REVISION)
+            # Code the call imported lazily is the same revision as the package.
+            from h3 import engine_facts as resident
+            self.assertEqual(Path(resident.__file__).resolve(), (marker.parent / "engine_facts.py").resolve())
+        self.assertEqual(observed, ["A", "B", "A", "B"])
+
+
 if __name__ == "__main__":
     unittest.main()
