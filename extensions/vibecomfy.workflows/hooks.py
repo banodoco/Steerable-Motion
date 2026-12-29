@@ -234,9 +234,10 @@ def inspect_inputs(inputs, *, host):
         raise host.validation_error("the H3 prepared-source handoff is reserved for the runtime")
     if not inputs.get("request"):
         return host.input_requirements()
-    from generation import request
-    value = request.normalize_request(request.load_request_document(inputs["request"]))
-    handles = tuple(asset for asset in request._asset_ids(value) if host.is_media_handle(asset))
+    with _pack_scope(None):
+        from generation import request
+        value = request.normalize_request(request.load_request_document(inputs["request"]))
+        handles = tuple(asset for asset in request._asset_ids(value) if host.is_media_handle(asset))
     return host.input_requirements(handle_ids=handles, file_map_port="asset_map", lineage_port="request.asset")
 
 

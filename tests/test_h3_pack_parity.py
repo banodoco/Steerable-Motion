@@ -886,6 +886,26 @@ class HookIsolationTests(unittest.TestCase):
         self.hooks.capabilities(engine=self._registry("A"))
         self.assertEqual(sys.path, before)
 
+    def test_inspect_inputs_before_capabilities_on_a_fresh_path_load(self):
+        sys.path[:] = [p for p in sys.path if Path(p).resolve() != ROOT]
+        before = list(sys.path)
+        hooks = _load_hooks(ROOT, "steerable_hooks_inspect")
+        handle = "sha256:" + "a" * 64
+        document = self.tmp / "request.json"
+        document.write_text(json.dumps({
+            "version": 2, "duration": 1, "prompt": "Keep the scene.",
+            "output": {"size": [64, 64]},
+            "media": [{"id": "source", "asset": handle, "role": "timeline",
+                       "modality": "video", "at": {"frame": 0}, "range": [0, 1]}],
+        }), encoding="utf-8")
+        host = SimpleNamespace(read_file_map_document=lambda value, **kw: value,
+                               is_media_handle=lambda asset: asset.startswith("sha256:"),
+                               input_requirements=SimpleNamespace)
+        result = hooks.inspect_inputs({"request": str(document)}, host=host)
+        self.assertEqual(result.handle_ids, (handle,))
+        self.assertEqual((result.file_map_port, result.lineage_port), ("asset_map", "request.asset"))
+        self.assertEqual(sys.path, before)
+
     def _pack_copy(self, name):
         copy = self.tmp / name
         shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(
