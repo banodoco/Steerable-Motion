@@ -143,9 +143,89 @@ def build_asset_manifest(bindings, *, workflow_inputs=None, lineage=None, bindin
 
 
 def read_archive(path):
-    with zipfile.ZipFile(Path(path)) as archive:
-        members = {name: archive.read(name) for name in archive.namelist()}
-    return SimpleNamespace(manifest=json.loads(members["manifest.json"]), members=members)
+    """Faithful double of the shared reader: it refuses an invalid member
+    inventory, a missing or altered payload, or an undeclared member."""
+    try:
+        archive = zipfile.ZipFile(Path(path))
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise ValueError("managed assets archive is unreadable") from exc
+    with archive:
+        names = archive.namelist()
+        if len(names) > 65 or len(names) != len(set(names)) or "manifest.json" not in names:
+            raise ValueError("managed assets archive has an invalid member inventory")
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        expected = {"manifest.json"}
+        members = {"manifest.json": archive.read("manifest.json")}
+        for record in manifest["assets"]:
+            member = str(record["member"])
+            expected.add(member)
+            try:
+                payload = archive.read(member)
+            except KeyError as exc:
+                raise ValueError(f"managed asset {member!r} is missing") from exc
+            if len(payload) != record["size"] or hashlib.sha256(payload).hexdigest() != record["sha256"]:
+                raise ValueError(f"managed asset {member!r} failed integrity validation")
+            members[member] = payload
+        if set(names) != expected:
+            raise ValueError("managed assets archive contains undeclared members")
+    return SimpleNamespace(manifest=manifest, members=members)
+
+
+def _verified_members(manifest, bindings):
+    """One regular file per archive member, verified against its record.
+
+    Two bindings may name the same file: that is one payload with separate
+    lineage, written once. A member naming two different files is a collision
+    and is refused before publication.
+    """
+    members = {}
+    for record in manifest["assets"]:
+        binding = record["binding"]
+        if binding not in bindings:
+            raise ValueError(f"managed asset {binding!r} has no supplied file")
+        path = Path(bindings[binding]).expanduser().resolve(strict=True)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"managed asset {binding!r} is not a regular file")
+        data = path.read_bytes()
+        if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record["sha256"]:
+            raise ValueError(f"managed asset {binding!r} changed before publication")
+        member = str(record["member"])
+        previous = members.get(member)
+        if previous is not None and previous != path:
+            raise ValueError(f"managed asset member {member!r} collides with another file")
+        members[member] = path
+    return members
+
+
+def _write_deterministic_member(archive, member, data):
+    """One stored member with fixed metadata, so equal inputs produce equal bytes."""
+    info = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_STORED
+    info.external_attr = 0o100600 << 16
+    archive.writestr(info, data)
+
+
+def write_manifest_archive(manifest, bindings, target, *, deterministic=False):
+    """The shared managed-assets writer: unique members once (exclusive create).
+
+    Equal payloads are stored once while their separate bindings and lineage
+    survive, and each record is checked against the bytes actually published.
+    """
+    members = _verified_members(manifest, bindings)
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, sort_keys=True,
+                                separators=(",", ":")).encode("utf-8")
+    destination = Path(target)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("xb") as stream, zipfile.ZipFile(stream, "w") as archive:
+        if deterministic:
+            _write_deterministic_member(archive, "manifest.json", manifest_bytes)
+            for member, path in members.items():
+                _write_deterministic_member(archive, member, path.read_bytes())
+        else:
+            archive.writestr("manifest.json", manifest_bytes)
+            for member, path in members.items():
+                archive.write(path, member)
+    return manifest
 
 
 def write_json_atomic(path, value):
@@ -170,6 +250,7 @@ def make_facts():
             qualification_identity=None, inventory=[], path=Path("/nonexistent-parity-model-root")),
         build_asset_manifest=build_asset_manifest,
         read_archive=read_archive,
+        write_manifest_archive=write_manifest_archive,
         write_json_atomic=write_json_atomic,
         assert_no_unresolved_placeholders=lambda bindings: None,
         measure_source_av=measure_source_av,
@@ -765,6 +846,114 @@ class GraphParityTests(unittest.TestCase):
             self.tmp))
         self.assertEqual(result["plan"]["request_digest"], golden["request_digest"])
 
+
+class ManagedAssetWriterTests(unittest.TestCase):
+    """The shared managed-assets writer, exercised through the pack's own writer.
+
+    Two bindings may name one file: the archive carries one payload while both
+    records and their lineage survive, repeated writes are byte-identical, and a
+    changed file, a member collision or a malformed archive is refused before
+    publication.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ex1-managed-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self._install()
+
+    def _install(self, **overrides):
+        from h3 import engine_facts
+        facts = make_facts()
+        for key, value in overrides.items():
+            setattr(facts, key, value)
+        engine_facts.install(facts)
+        return facts
+
+    def _png(self, name, color="teal"):
+        path = self.tmp / name
+        Image.new("RGB", (8, 8), color).save(path)
+        return path
+
+    def _write(self, name, bindings):
+        from generation.managed_assets import _write_asset_bundle
+        return _write_asset_bundle(self.tmp / f"{name}.zip", bindings)
+
+    def test_two_names_for_one_file_write_one_payload_with_separate_lineage(self):
+        source = self._png("shared.png")
+        manifest = self._write("shared", {"reference_0": source, "reference_1": source})
+        self.assertEqual([r["binding"] for r in manifest["assets"]],
+                         ["reference_0", "reference_1"])
+        members = {r["member"] for r in manifest["assets"]}
+        self.assertEqual(len(members), 1)
+        member = next(iter(members))
+        resolved = read_archive(self.tmp / "shared.zip")
+        self.assertEqual([r["binding"] for r in resolved.manifest["assets"]],
+                         ["reference_0", "reference_1"])
+        self.assertEqual(sorted(resolved.members), sorted(["manifest.json", member]))
+        self.assertEqual(resolved.members[member], source.read_bytes())
+        for record in resolved.manifest["assets"]:
+            self.assertEqual(record["lineage"]["filename"], "shared.png")
+
+    def test_repeated_writes_are_byte_identical(self):
+        source = self._png("shared.png")
+        bindings = {"reference_0": source, "reference_1": source}
+        first = self._write("first", bindings)
+        second = self._write("second", bindings)
+        self.assertEqual(first, second)
+        self.assertEqual((self.tmp / "first.zip").read_bytes(),
+                         (self.tmp / "second.zip").read_bytes())
+
+    def test_changed_bytes_are_refused_before_publication(self):
+        from generation.errors import CompilationError
+        source = self._png("shared.png")
+        stale = build_asset_manifest({"reference_0": source})
+        source.write_bytes(b"changed after the manifest was built")
+        self._install(build_asset_manifest=lambda bindings, **kw: stale)
+        with self.assertRaises(CompilationError):
+            self._write("changed", {"reference_0": source})
+        self.assertFalse((self.tmp / "changed.zip").exists())
+
+    def test_member_collision_is_refused_before_publication(self):
+        from generation.errors import CompilationError
+        first = self._png("first.png", "teal")
+        second = self._png("second.png", "navy")
+        member = "assets/0123456789abcdef-collision.png"
+        collision = {
+            "schema_version": 2, "kind": "vibecomfy_managed_assets",
+            "assets": [
+                {"binding": "reference_0", "member": member,
+                 "sha256": hashlib.sha256(first.read_bytes()).hexdigest(),
+                 "size": first.stat().st_size},
+                {"binding": "reference_1", "member": member,
+                 "sha256": hashlib.sha256(second.read_bytes()).hexdigest(),
+                 "size": second.stat().st_size},
+            ],
+        }
+        self._install(build_asset_manifest=lambda bindings, **kw: collision)
+        with self.assertRaises(CompilationError):
+            self._write("collision", {"reference_0": first, "reference_1": second})
+        self.assertFalse((self.tmp / "collision.zip").exists())
+
+    def test_recompiling_in_place_replaces_the_previous_archive(self):
+        source = self._png("shared.png")
+        bindings = {"reference_0": source, "reference_1": source}
+        first = self._write("existing", bindings)
+        second = self._write("existing", bindings)
+        self.assertEqual(first, second)
+        self.assertEqual(len(read_archive(self.tmp / "existing.zip").members), 2)
+
+    def test_malformed_archive_is_refused(self):
+        bad = self.tmp / "bad.zip"
+        bad.write_bytes(b"not a zip archive")
+        with self.assertRaises(ValueError):
+            read_archive(bad)
+        source = self._png("shared.png")
+        self._write("undeclared", {"reference_0": source})
+        path = self.tmp / "undeclared.zip"
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr("assets/extra.bin", b"undeclared")
+        with self.assertRaises(ValueError):
+            read_archive(path)
 
 if __name__ == "__main__":
     unittest.main()
