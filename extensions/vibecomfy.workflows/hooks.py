@@ -8,25 +8,101 @@ It is pure and deterministic: it runs on the controller through ``requirements()
 copy-back. It shares ``build``'s job directory, reads the saved state and never re-runs prepare
 or compile.
 
-Pack modules are imported normally from the pack root. The host file loader imports this
-module standalone, so the root is added to ``sys.path`` here (idempotent) before those absolute
-imports; no Astrid private module is imported. Engine-side facts come from the ``engine``
-argument. Controller capabilities use the workflow contribution contract.
+Pack modules are imported by their absolute names (``h3``, ``generation``, ``providers``) only
+inside ``_pack_scope``, which every entry runs under: it puts the pack root first on ``sys.path`` for
+the call and removes it after, evicts those modules when they came from another root or from a
+different revision of this one (a same-path replacement), and binds the ``engine`` facts for that
+call alone, restoring the previous binding on return or failure. No Astrid private module is
+imported. Controller capabilities use the workflow contribution contract.
 """
 from __future__ import annotations
 
+import contextlib
+import functools
+import hashlib
 import json
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 _ROOT = Path(__file__).resolve().parents[2]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+_PACK_MODULES = ("h3", "generation", "providers")
+_REVISION_DIRS = (*_PACK_MODULES, "workflows", "subpacks", "extensions")
+_REVISION_ATTR = "_pack_revision"
+_SCOPE_LOCK = threading.RLock()
 
-from h3 import engine_facts  # noqa: E402
+
+def _revision() -> str:
+    """Digest of the pack's Python sources now on disk, so a replaced file at the same path is a new revision."""
+    digest = hashlib.sha256()
+    for name in _REVISION_DIRS:
+        for path in sorted((_ROOT / name).rglob("*.py")):
+            relative = path.relative_to(_ROOT)
+            if "tests" in relative.parts or "__pycache__" in relative.parts \
+                    or path.name == "conftest.py" or path.name.startswith("test_"):
+                continue
+            digest.update(relative.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def _loaded_here(module: Any, revision: str) -> bool:
+    origin = getattr(module, "__file__", None)
+    if not origin or not Path(origin).resolve().is_relative_to(_ROOT):
+        return False
+    # A module nothing has stamped yet was imported under the revision the pack is at now.
+    return getattr(module, _REVISION_ATTR, revision) == revision
+
+
+def _evict_stale_modules(revision: str) -> None:
+    loaded = [sys.modules[name] for name in _PACK_MODULES if name in sys.modules]
+    if all(_loaded_here(module, revision) for module in loaded):
+        return
+    for name in [name for name in sys.modules if name.partition(".")[0] in _PACK_MODULES]:
+        del sys.modules[name]
+    # Bytecode is validated by source mtime (whole seconds) and size, so a same-size replacement
+    # within one second would reload the old revision's code from the cache.
+    for name in _PACK_MODULES:
+        for cache in (_ROOT / name).rglob("__pycache__"):
+            for compiled in cache.glob("*.pyc"):
+                with contextlib.suppress(OSError):
+                    compiled.unlink()
+
+
+@contextlib.contextmanager
+def _pack_scope(engine: Any) -> Iterator[None]:
+    """Run one hook invocation against this pack revision and, when given, this engine's facts."""
+    with _SCOPE_LOCK:
+        revision = _revision()
+        _evict_stale_modules(revision)
+        root = str(_ROOT)
+        sys.path.insert(0, root)
+        try:
+            from h3 import engine_facts
+
+            with engine_facts.bound(engine) if engine is not None else contextlib.nullcontext():
+                yield
+        finally:
+            sys.path.remove(root)
+            for name in _PACK_MODULES:
+                module = sys.modules.get(name)
+                if module is not None and not hasattr(module, _REVISION_ATTR):
+                    setattr(module, _REVISION_ATTR, revision)
+
+
+def _scoped(hook):
+    @functools.wraps(hook)
+    def run(*args, engine=None, **kwargs):
+        with _pack_scope(engine):
+            return hook(*args, engine=engine, **kwargs)
+    return run
+
+
+def _facts() -> Any:
+    from h3 import engine_facts
+    return engine_facts.facts()
 
 
 class _SettledOutputs(list):
@@ -130,12 +206,12 @@ def _state_dir(job_dir) -> Path:
     return (Path(job_dir) if job_dir else Path(tempfile.mkdtemp(prefix="astrid-h3-"))) / "h3"
 
 
+@_scoped
 def capabilities(*, engine, intent=False):
     """Expose the builtin admission table using the host's pinned engine facts."""
     from h3 import generation
     from providers import contributions
 
-    engine_facts.install(engine)
     injected = contributions.host_provider_inputs(engine)
     snapshot = contributions.assemble_snapshot(generation.LIMITS, injected.contributions,
         admitted_actions=injected.admitted_actions, available_requirements=injected.available_requirements,
@@ -215,6 +291,7 @@ def _seal_local_compilation(compilation, preparation, native_bindings, facts):
     compiler._seal_contribution_snapshot(compilation, snapshot)
 
 
+@_scoped
 def build(inputs, files, out, *, engine=None, check_runtime=False, publish_source=None, execution_context=None,
           local_native_bindings=None, archived_bindings=None):
     """Build the chosen trio, its bindings and media, and the controller transport."""
@@ -225,9 +302,7 @@ def build(inputs, files, out, *, engine=None, check_runtime=False, publish_sourc
     from generation import request as request_module
     from generation import stages
 
-    if engine is not None:
-        engine_facts.install(engine)
-    facts = engine_facts.facts()
+    facts = _facts()
 
     if _given(inputs, files, "request"):
         document = request_module.load_request_document(_path(inputs, files, "request"))
@@ -398,6 +473,7 @@ def _load_graph(trio: Path):
                        schema_provider=get_authoring_schema_provider(on_demand_schemas=False)).workflow
 
 
+@_scoped
 def after_outputs(job_dir, inputs, files, outputs, *, engine=None, execution_context=None):
     """Compose the generated candidate and verify it; a failure raises and fails the job."""
     if execution_context is None:
@@ -406,9 +482,7 @@ def after_outputs(job_dir, inputs, files, outputs, *, engine=None, execution_con
     from generation.compose import compose_candidate
     from generation.verify import verify_candidate
 
-    if engine is not None:
-        engine_facts.install(engine)
-    facts = engine_facts.facts()
+    facts = _facts()
 
     outputs = list(outputs or [])
     if not outputs:
