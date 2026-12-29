@@ -391,11 +391,13 @@ def test_an_operation_no_provider_advertises_is_refused(media, facts):
 
 
 def test_a_provider_cannot_be_asked_for_a_component_it_does_not_address(media):
+    from h3.engine_facts import bound
     cut = sm.engine(sm.provider("image-cutout.yaml"))
     pin = sm.binding(cut, "imagecut.cutout", operation="reference.cutout")
     document = request(sm.worked_media(), [control(pin, ("motion", "video", 1))])
     with pytest.raises(PreparationError, match="does not address this component; it supports \\['image'\\]"):
-        sm.prepare(document, media, sm.inputs_of(cut))
+        with bound(cut):
+            sm.prepare(document, media, sm.inputs_of(cut))
 
 
 def test_a_reference_the_compiled_route_does_not_bind_is_refused_not_dropped(tmp_path, media, facts):
