@@ -31,7 +31,12 @@ def media(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def facts():
-    return sm.engine()
+    # Direct preparation and compilation need a host of their own. A public
+    # hook releases its invocation's engine facts before returning.
+    from h3.engine_facts import bound
+    engine = sm.engine()
+    with bound(engine):
+        yield engine
 
 
 def _members(compilation):

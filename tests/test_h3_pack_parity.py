@@ -13,8 +13,8 @@ digests are compared unmasked. No donor graph behavior is changed.
 Hosted proof is outstanding: this repository has no ``focused-proof.yml``
 workflow yet, so this file is the local focused proof only.
 """
-from __future__ import annotations
-
+# Other suites load this fixture by path without registering it in sys.modules.
+# HostHookResult needs concrete annotations when dataclasses examines the fields.
 import ast
 import hashlib
 import importlib.util
@@ -798,6 +798,10 @@ class HookIsolationTests(unittest.TestCase):
             sys.modules.update(saved)
             sys.path[:] = path
         self.addCleanup(restore)
+        # Import into fresh packages. Removing a new submodule from sys.modules
+        # alone would leave it attached to a previously loaded parent package.
+        for name in saved:
+            del sys.modules[name]
         self.tmp = Path(tempfile.mkdtemp(prefix="hook-isolation-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         from h3 import engine_facts
