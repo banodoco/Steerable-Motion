@@ -29,13 +29,17 @@ if str(_ROOT) not in sys.path:
 from h3 import engine_facts  # noqa: E402
 
 
-class _SettledOutputs(list):
-    """Keep output paths list-compatible while carrying optional hook evidence."""
+def _settled_result(facts: Any, outputs: list[str], evidence: Mapping[str, Any],
+                    build_commitments: Mapping[str, Any]) -> Any:
+    """The public hook result, made by the constructor the host injects as ``facts.hook_result``.
 
-    def __init__(self, outputs, producer_evidence=None, *, build_commitments=None):
-        super().__init__(outputs)
-        self.producer_evidence = producer_evidence
-        self.build_commitments = build_commitments
+    The host settles it once; there is no list-with-attributes shape to normalize. A host that
+    does not inject the constructor fails the job instead of receiving a legacy list.
+    """
+    construct = getattr(facts, "hook_result", None)
+    if not callable(construct):
+        raise ValueError("H3 needs the host's public hook-result constructor (engine facts hook_result)")
+    return construct(outputs=tuple(outputs), evidence=evidence, build_commitments=build_commitments)
 
 
 def _path(inputs: Mapping[str, Any], files: Mapping[str, Any], name: str) -> Path:
@@ -496,8 +500,8 @@ def after_outputs(job_dir, inputs, files, outputs, *, engine=None, execution_con
         verification["local_admission"] = evidence["local_admission"] = compilation["local_admission"]
     facts.write_json_atomic(work / "verify.json", verification)
     _continuation_take(work, preparation["intent"], composition, facts)
-    return _SettledOutputs([composition["candidate"]["path"]], evidence,
-                           build_commitments={commitment["output_role"]: commitment})
+    return _settled_result(facts, [composition["candidate"]["path"]], evidence,
+                           {commitment["output_role"]: commitment})
 
 
 def _continuation_take(work, request, composition, facts) -> None:
