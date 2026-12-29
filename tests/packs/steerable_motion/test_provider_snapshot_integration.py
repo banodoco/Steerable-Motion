@@ -23,6 +23,15 @@ from generation.prepare import validate_resolved_job
 from providers import contributions
 
 
+@pytest.fixture(scope="module", autouse=True)
+def host_facts():
+    # Snapshot inspection and replay call pack internals outside public hooks.
+    # Keep the host's model locks available only for this suite.
+    from h3.engine_facts import bound
+    with bound(sm.PARITY.make_facts()):
+        yield
+
+
 @pytest.fixture(scope="module")
 def media(tmp_path_factory):
     return sm.make_assets(tmp_path_factory.mktemp("media"))
