@@ -27,7 +27,7 @@ import tempfile
 import unittest
 import zipfile
 from collections import namedtuple
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -188,6 +188,11 @@ def make_facts():
         extension_metadata={},
         read_extension_member=None,
     )
+
+
+def replace_facts(facts, **updates):
+    """A copy of the injected-facts double with fields added or replaced."""
+    return SimpleNamespace(**{**vars(facts), **updates})
 
 
 def class_inventory(graph):
@@ -903,6 +908,119 @@ class HookIsolationTests(unittest.TestCase):
             from h3 import engine_facts as resident
             self.assertEqual(Path(resident.__file__).resolve(), (marker.parent / "engine_facts.py").resolve())
         self.assertEqual(observed, ["A", "B", "A", "B"])
+
+
+@dataclass(frozen=True)
+class HostHookResult:
+    """The host's public after_outputs result, injected as ``facts.hook_result``."""
+
+    outputs: tuple
+    evidence: object = None
+    build_commitments: object = None
+
+
+class AfterOutputsHookResultTests(unittest.TestCase):
+    """H3's after_outputs returns the injected public result, never a list with attributes."""
+
+    TASK, ATTEMPT = "task-1", "attempt-1"
+    ROLE = "vibecomfy_run:0"
+    EVIDENCE_MAX_BYTES = 131072
+
+    def setUp(self):
+        from unittest import mock
+        self.tmp = Path(tempfile.mkdtemp(prefix="r14-hook-result-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        spec = importlib.util.spec_from_file_location(
+            "steerable_hooks_result", ROOT / "extensions" / "vibecomfy.workflows" / "hooks.py")
+        self.hooks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.hooks)
+        self.candidate = self.tmp / "scratch" / "candidate.bin"
+        self.candidate.parent.mkdir()
+        self.candidate.write_bytes(b"composed candidate")
+        digests = {key: f"{index:x}" * 64 for index, key in enumerate(
+            ("request_digest", "job_digest", "compilation_digest", "contribution_snapshot_digest"), 1)}
+        self.view = {**digests, "references": []}
+        self.commitment = {"version": 1, "namespace": "fixture.build", "output_role": self.ROLE,
+                           "task_id": self.TASK, "attempt_id": self.ATTEMPT,
+                           "computed_digest": "sha256:" + "a" * 64}
+        state = {"preparation": {"request_digest": digests["request_digest"], "intent": {},
+                                 "job": {"placed": []}},
+                 "source": None, "plan": {"resolved_job_view": self.view, "compilation_digest": "c"},
+                 "verified_build_commitment": self.commitment}
+        from generation import compose, stages, take, verify
+        for module, name, value in (
+                (stages, "load_build_state", state),
+                (stages, "load_compilation_manifest", {"workflow": {}}),
+                (stages, "_sealed_plan", {"resolved_job_view": self.view}),
+                (compose, "compose_candidate", {"candidate": {"path": str(self.candidate)}, "source": {}}),
+                (verify, "verify_candidate", {"coverage": {"video": {"width": 64, "height": 64, "frames": 48}}}),
+                (take, "is_continuation", False)):
+            patcher = mock.patch.object(module, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.facts = replace_facts(make_facts(), hook_result=HostHookResult)
+
+    def _after_outputs(self, outputs=("raw.bin",), facts=None):
+        return self.hooks.after_outputs(self.tmp / "job", {}, {}, list(outputs),
+                                        engine=facts or self.facts, execution_context={"sealed": True})
+
+    def _copy_back(self, result):
+        """The managed consumer: one file per output, the digest of what lands, commitments bound to the attempt."""
+        self.assertIsInstance(result, HostHookResult)
+        managed = self.tmp / "host"
+        managed.mkdir(exist_ok=True)
+        self.assertEqual(len(result.outputs), 1)
+        for role, commitment in result.build_commitments.items():
+            self.assertEqual((commitment["task_id"], commitment["attempt_id"]), (self.TASK, self.ATTEMPT))
+            self.assertEqual(commitment["output_role"], role)
+        landed = managed / "first.bin"
+        shutil.copyfile(result.outputs[0], landed)
+        return hashlib.sha256(landed.read_bytes()).hexdigest()
+
+    def test_returns_the_injected_public_result_not_a_list(self):
+        result = self._after_outputs()
+        self.assertIs(type(result), HostHookResult)
+        self.assertNotIsInstance(result, (list, tuple))
+        self.assertEqual(result.outputs, (str(self.candidate),))
+        self.assertEqual(result.build_commitments, {self.ROLE: self.commitment})
+        self.assertFalse(hasattr(result, "producer_evidence"))
+
+    def test_evidence_is_the_declared_bounded_json_view(self):
+        evidence = self._after_outputs().evidence
+        self.assertEqual(evidence["authority"], {key: self.view[key] for key in (
+            "request_digest", "job_digest", "compilation_digest", "contribution_snapshot_digest")})
+        self.assertEqual(evidence["view"], self.view)
+        self.assertEqual(evidence["observed_delivery"],
+                         {"video": {"width": 64, "height": 64, "frames": 48}, "basis": "verified_candidate"})
+        encoded = json.dumps(evidence, sort_keys=True, allow_nan=False).encode("utf-8")
+        self.assertLessEqual(len(encoded), self.EVIDENCE_MAX_BYTES)
+        declared = (ROOT / "extensions" / "vibecomfy.workflows" / "h3.yaml").read_text(encoding="utf-8")
+        self.assertIn("capability: h3.resolved-job-view.v1", declared)
+        self.assertIn(f"max_bytes: {self.EVIDENCE_MAX_BYTES}", declared)
+
+    def test_replacement_digest_is_the_composed_bytes_after_cleanup(self):
+        result = self._after_outputs()
+        digest = self._copy_back(result)
+        shutil.rmtree(self.candidate.parent)  # the hook's scratch is gone; the managed copy remains
+        self.assertEqual(digest, hashlib.sha256(b"composed candidate").hexdigest())
+        self.assertEqual((self.tmp / "host" / "first.bin").read_bytes(), b"composed candidate")
+
+    def test_one_output_role_only(self):
+        with self.assertRaisesRegex(ValueError, "no generated output"):
+            self._after_outputs(outputs=())
+        with self.assertRaisesRegex(ValueError, "one output role"):
+            self._after_outputs(outputs=("a.bin", "b.bin"))
+
+    def test_a_host_without_the_constructor_fails_the_job(self):
+        facts = make_facts()
+        self.assertFalse(hasattr(facts, "hook_result"))
+        with self.assertRaisesRegex(ValueError, "hook-result constructor"):
+            self._after_outputs(facts=facts)
+        with self.assertRaisesRegex(ValueError, "hook-result constructor"):
+            self._after_outputs(facts=replace_facts(facts, hook_result=None))
+
+    def test_no_legacy_list_shim_remains(self):
+        self.assertFalse(hasattr(self.hooks, "_SettledOutputs"))
 
 
 if __name__ == "__main__":
