@@ -57,6 +57,14 @@ jobs:
             "Pillow>=10" \
             "git+https://github.com/banodoco/VibeComfy.git@${VIBECOMFY_REV}"
 
+      # The suite shells out to ffmpeg for its frame/socket fixtures. It is CPU
+      # only — no codecs are exercised, no GPU is involved — and the runner image
+      # does not ship it.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
       - name: Run CPU unit tests
         working-directory: tests
         run: python -m pytest . -q
