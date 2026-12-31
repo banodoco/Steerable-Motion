@@ -1,0 +1,60 @@
+name: CI
+
+# CPU-only unit tests for the Steerable Motion pack.
+#
+# The suite is pure Python and needs no GPU, no ComfyUI engine and no model
+# weights: it exercises the pack surface (h3/, generation/, providers/, the
+# subpacks and the pack fixtures) against small JSON/YAML fixtures. The one
+# non-stdlib dependency the suite imports at module scope is the VibeComfy SDK,
+# which is public, so it is installed from its repository at the engine
+# revision the pack is qualified against (see docs/extraction-inventory.md).
+#
+# Runs on every pull request regardless of base branch, and on pushes to the
+# release lines that carry the suite.
+
+on:
+  push:
+    branches:
+      - "release/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Engine SDK revision the pack is qualified against
+  # (docs/extraction-inventory.md: "Engine SDK pin (host-owned)").
+  VIBECOMFY_REV: ebce92abb03a
+
+jobs:
+  cpu-tests:
+    name: CPU unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CPU-only test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install \
+            "pytest>=8" \
+            "PyYAML>=6" \
+            "jsonschema>=4" \
+            "referencing>=0.35" \
+            "Pillow>=10" \
+            "vibecomfy @ git+https://github.com/banodoco/VibeComfy.git@${VIBECOMFY_REV}"
+
+      - name: Run CPU unit tests
+        working-directory: tests
+        run: python -m pytest . -q
