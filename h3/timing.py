@@ -20,6 +20,10 @@ H3_FIRST_RUN_FRAMES = 5
 H3_RUN_STRIDE_FRAMES = 17
 H3_DEFAULT_CONTEXT_FRAMES = 39
 H3_AV_CONTEXT_STRIDE_FRAMES = 51
+# One 17-frame H3 run covers a singleton frame then four 4-frame groups, so the
+# canonical video grid is 1,4,4,4,4 and a run of R = 5 + 17k frames carries
+# Tv = 2 + 5k video latents.
+H3_TEMPORAL_GROUP_PATTERN = (1, 4, 4, 4, 4)
 
 
 class ContinuationTimingError(ValueError):
@@ -59,6 +63,48 @@ def smallest_h3_run_at_least(frame_count: int) -> int:
     required = max(H3_FIRST_RUN_FRAMES, int(frame_count))
     steps = max(0, math.ceil((required - H3_FIRST_RUN_FRAMES) / H3_RUN_STRIDE_FRAMES))
     return H3_FIRST_RUN_FRAMES + steps * H3_RUN_STRIDE_FRAMES
+
+
+def temporal_group_span(frame: int) -> tuple[int, int]:
+    """Return the half-open canonical ``1,4,4,4,4`` group containing ``frame``."""
+
+    if type(frame) is not int or frame < 0:
+        raise ContinuationTimingError("a temporal group frame must be a non-negative integer")
+    cycle, offset = divmod(frame, H3_RUN_STRIDE_FRAMES)
+    if offset == 0:
+        return cycle * H3_RUN_STRIDE_FRAMES, cycle * H3_RUN_STRIDE_FRAMES + 1
+    first = cycle * H3_RUN_STRIDE_FRAMES + 1 + (offset - 1) // 4 * 4
+    return first, first + 4
+
+
+def temporal_group_index(frame: int) -> int:
+    """Return the video-latent index of the canonical group containing ``frame``."""
+
+    if type(frame) is not int or frame < 0:
+        raise ContinuationTimingError("a temporal group frame must be a non-negative integer")
+    cycle, offset = divmod(frame, H3_RUN_STRIDE_FRAMES)
+    return cycle * len(H3_TEMPORAL_GROUP_PATTERN) + (0 if offset == 0 else 1 + (offset - 1) // 4)
+
+
+def latent_frame_count(frame_count: int) -> int:
+    """Return ``Tv = 2 + 5k`` video latents for a native H3 run of ``frame_count`` frames."""
+
+    if not is_h3_run(frame_count):
+        raise ContinuationTimingError(
+            f"frame_count must be a native H3 run (5 + 17k frames); received {frame_count!r}"
+        )
+    return 2 + 5 * ((frame_count - H3_FIRST_RUN_FRAMES) // H3_RUN_STRIDE_FRAMES)
+
+
+def temporal_groups(frame_count: int) -> list[tuple[int, int]]:
+    """Return the canonical ``1,4,4,4,4`` half-open group spans covering one native H3 run."""
+
+    groups: list[tuple[int, int]] = []
+    for index in range(latent_frame_count(frame_count)):
+        cycle, offset = divmod(index, len(H3_TEMPORAL_GROUP_PATTERN))
+        first = cycle * H3_RUN_STRIDE_FRAMES + (0 if offset == 0 else 1 + (offset - 1) * 4)
+        groups.append((first, first + H3_TEMPORAL_GROUP_PATTERN[offset]))
+    return groups
 
 
 def validate_loop_time_map(declaration: Mapping[str, Any], *,
@@ -278,10 +324,15 @@ __all__ = [
     "ContinuationTimingError",
     "H3_DEFAULT_CONTEXT_FRAMES",
     "H3_FPS",
+    "H3_TEMPORAL_GROUP_PATTERN",
     "frame_index",
     "is_h3_run",
     "is_shared_av_context",
+    "latent_frame_count",
     "plan_continuation",
     "plan_from_preparation",
     "smallest_h3_run_at_least",
+    "temporal_group_index",
+    "temporal_group_span",
+    "temporal_groups",
 ]

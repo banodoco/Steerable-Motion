@@ -347,9 +347,9 @@ def _native_host_lock_identity(models: list[Mapping[str, Any]]) -> dict[str, Any
 
 
 def _native_workflow_sources(job: Mapping[str, Any]) -> dict[str, Any]:
-    """Identity of the maintained native builder and compiler."""
+    """Identity of the maintained native builder, compiler and latent projection."""
     root = Path(__file__).resolve().parents[1]
-    names = ['h3/generation.py', 'generation/compile.py']
+    names = ['h3/generation.py', 'generation/compile.py', 'h3/masks.py', 'h3/timing.py']
     result = {}
     for name in names:
         try:
