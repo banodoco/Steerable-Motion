@@ -39,10 +39,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # No `cache: pip` here on purpose: it requires a requirements.txt or
+      # pyproject.toml at the repository root and the pack has neither, and the
+      # whole install is a few seconds.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
       - name: Install CPU-only test dependencies
         run: |
@@ -53,7 +55,7 @@ jobs:
             "jsonschema>=4" \
             "referencing>=0.35" \
             "Pillow>=10" \
-            "vibecomfy @ git+https://github.com/banodoco/VibeComfy.git@${VIBECOMFY_REV}"
+            "git+https://github.com/banodoco/VibeComfy.git@${VIBECOMFY_REV}"
 
       - name: Run CPU unit tests
         working-directory: tests
