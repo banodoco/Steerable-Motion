@@ -604,15 +604,27 @@ class GraphParityTests(unittest.TestCase):
             "settings": {"turbo": {"enabled": False}},
         }, {"first_image": self.assets["first-still.png"], "last_image": self.assets["last-still.png"]})
         self.assertNotIn("MiniMaxH3AddGuide", {r["class_type"] for r in graph.values()})
+        # F4 superseded by Plan 157 LM-3. The exact-still audio transport is the
+        # model's own 40 Hz tick grid: 73 sampled frames carry
+        # ``Ta = round(73 * 40 / 24) = 122`` ticks, so the loader reproduces that
+        # many planes and the paired setter has nothing left to resample.
+        self.assertEqual({key: graph["audio_time_mask"]["inputs"][key]
+                          for key in ("force_rate", "frame_load_cap")},
+                         {"force_rate": 40, "frame_load_cap": 122})
 
     def test_still_frame_hold(self):
-        self._standard("still_frame_hold", {
+        graph = self._standard("still_frame_hold", {
             "version": 2, "duration": 1, "prompt": "Hold one exact frame.",
             "output": {"size": [64, 64]},
             "media": [{"id": "key", "asset": "keyframe_image", "role": "timeline", "modality": "image",
                        "at": {"frame": 10}, "hold": "frame"}],
             "settings": {"turbo": {"enabled": False}},
         }, {"keyframe_image": self.assets["portrait.png"]})
+        # F4 superseded by Plan 157 LM-3: 39 sampled frames carry
+        # ``Ta = round(39 * 40 / 24) = 65`` ticks on the same native grid.
+        self.assertEqual({key: graph["audio_time_mask"]["inputs"][key]
+                          for key in ("force_rate", "frame_load_cap")},
+                         {"force_rate": 40, "frame_load_cap": 65})
 
     def test_native_edit(self):
         graph = self._standard("native_edit", {

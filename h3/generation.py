@@ -42,6 +42,18 @@ REF2VA_MODEL = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 # paired setter's video mask grid is ``[Tv, H/16, W/16]`` (Plan 157, F8).
 H3_LATENT_PIXEL_POOL = 16
 
+# The pinned H3 audio latent ticks at 40 Hz: one 1,200-sample tick per 25 ms of
+# 48 kHz PCM, so one 24 fps sampled frame (2,000 samples) spans five thirds of a
+# tick. The compiler transports the audio mask on that grid (Plan 157 LM-3).
+H3_AUDIO_TICK_HZ = 40
+H3_AUDIO_SAMPLES_PER_TICK = 48_000 // H3_AUDIO_TICK_HZ
+H3_AUDIO_SAMPLES_PER_FRAME = 48_000 // 24
+
+
+def audio_tick_count(frames: int) -> int:
+    """``Ta = round(R x 40 / 24)``: the native 40 Hz tick count of a sampled run."""
+    return round(Fraction(frames * H3_AUDIO_TICK_HZ, 24))
+
 # The limits are grouped by the request lever that owns each rule.
 LIMITS = {
     "place": {
@@ -1240,6 +1252,28 @@ def _socket_mask_cells(assembly: Mapping[str, Any], stream: str, *, frames: int)
     return values
 
 
+def _socket_mask_tick_values(assembly: Mapping[str, Any], *, frames: int, ticks: int) -> list[float] | None:
+    """Round frame-level audio claims onto the native 40 Hz tick grid.
+
+    The compiler transports the audio mask on the model's own tick grid
+    (``Ta = round(frames * 40 / 24)``, 1,200 samples at 48 kHz per tick), so a
+    claim over ``[start, end)`` sampled frames covers samples
+    ``[start * 2000, end * 2000)`` and therefore every tick that range touches at
+    all: rounding is toward protection, so a partly covered tick is held. Claims
+    combine by ``min``, never by multiplying.
+    """
+    spans = _socket_mask_claims(assembly, 'audio', frames=frames)
+    if spans is None:
+        return None
+    values = [1.0] * ticks
+    for start, end, strength in spans:
+        first = start * H3_AUDIO_SAMPLES_PER_FRAME // H3_AUDIO_SAMPLES_PER_TICK
+        last = min(-(-end * H3_AUDIO_SAMPLES_PER_FRAME // H3_AUDIO_SAMPLES_PER_TICK), ticks)
+        for index in range(first, last):
+            values[index] = min(values[index], strength)
+    return values
+
+
 def _socket_mask_values(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
     """Return the per-frame restriction raster a V2V ``source_mask`` receives.
 
@@ -2342,16 +2376,24 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
                 sampling_latent = v2v.out("LATENT")
                 if masked_edit.get("audio_mask_binding"):
                     ident = masked_edit["audio_mask_binding"]
+                    # The compiler transports the audio mask on the model's own
+                    # 40 Hz tick grid, so the loader reproduces exactly ``Ta``
+                    # planes and the paired setter's resize has nothing left to
+                    # interpolate (Plan 157 LM-3, F8).
+                    ticks = audio_tick_count(frames)
                     audio_mask_loader = VHS_LoadVideoFFmpeg(
-                        custom_height=0, custom_width=0, force_rate=24, format="AnimateDiff",
-                        frame_load_cap=frames, start_time=0.0, video="",
+                        custom_height=0, custom_width=0, force_rate=H3_AUDIO_TICK_HZ, format="AnimateDiff",
+                        frame_load_cap=ticks, start_time=0.0, video="",
                         videopreview={"hidden": False, "paused": False, "params": {}, "muted": False}, _id=ident)
                     wf.register_input(ident, ident, "video", "", type="CHOICE", default="", required=True, media_semantics="video")
                     red = node("ImageToMask", _outputs=("MASK",), image=audio_mask_loader.out("IMAGE"), channel="red")
                     scalar = CropMask(mask=red.out("MASK"), x=0, y=0, width=1, height=1)
                     audio_mask = scalar.out('MASK')
-                    audio_claims = _socket_mask(sockets, 'audio', frames=frames, width=1, height=1)
-                    if audio_claims is not None:
+                    # Provider restrictions share the transport's tick grid, so
+                    # the multiply has two operands of the same length.
+                    claims = _socket_mask_tick_values(sockets, frames=frames, ticks=ticks)
+                    if claims is not None:
+                        audio_claims = _mask_planes(claims, width=1, height=1, ident='socket_mask_audio')
                         audio_mask = MaskComposite(destination=audio_claims, source=audio_mask,
                             x=0, y=0, operation='multiply', _id='socket_mask_audio_restrict').out('MASK')
                     av_mask = node("MiniMaxH3SetAVNoiseMask", _id="audio_time_mask_apply", _outputs=("latent",),
