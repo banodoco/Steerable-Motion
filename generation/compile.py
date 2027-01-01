@@ -23,7 +23,7 @@ from .request_v2 import (
     read_prepared_request,
     v1_native_settings,
 )
-from h3.timing import plan_continuation
+from h3.timing import plan_continuation, temporal_group_span
 
 _PROFILE_ID = "steerable_motion.native.v2"
 
@@ -278,6 +278,37 @@ def _v1_native_settings(overrides: Mapping[str, Any]) -> dict[str, Any]:
 _MASK_CHANNEL = "red"
 
 
+def _raster_cells(frames: int) -> list[tuple[int, int]]:
+    """Return the canonical ``1,4,4,4,4`` temporal cells covering ``frames`` frames.
+
+    A grant raster holds one frame per delivered canvas frame at the start of the
+    sampled run, so its last cell may be shorter than the run's own cell; the run
+    padding beyond it belongs to the graph and is never granted here.
+    """
+    cells: list[tuple[int, int]] = []
+    start = 0
+    while start < frames:
+        stop = min(temporal_group_span(start)[1], frames)
+        cells.append((start, stop))
+        start = stop
+    return cells
+
+
+def _cell_aligned_window(during: tuple[int, int], *, frames: int) -> tuple[int, int]:
+    """Widen an authored edit window to the temporal cells the sampler can hold.
+
+    The pinned node reduces ``source_mask`` with ``max`` over each canonical cell,
+    so a window boundary inside a cell is not representable: the raster the
+    sampler receives carries the whole boundary cell, and the emitted window says
+    so instead of leaving the node to widen it silently.
+    """
+    start, end = during
+    cells = _raster_cells(frames)
+    return (min((cell[0] for cell in cells if cell[1] > start), default=start),
+            max((cell[1] for cell in cells if cell[0] < end), default=end))
+
+
+
 def _bounded_edit_mask(path: Path, *, kind: str, frames: int, during: tuple[int, int], destination: Path) -> Path:
     """Bound spatial permissions to the edit interval before the existing loader.
 
@@ -303,7 +334,15 @@ def _bounded_edit_mask(path: Path, *, kind: str, frames: int, during: tuple[int,
 
 
 def _combined_strength_mask(grants: list[tuple[Path, str, tuple[int, int], float, str]], *, frames: int, destination: Path, size: tuple[int, int]) -> Path:
-    """Rasterize max grant strength at 8-bit precision into a lossless video."""
+    """Rasterize group-constant ``max`` grant permission into a lossless video.
+
+    The pinned node reduces ``source_mask`` over each canonical ``1,4,4,4,4``
+    temporal cell with ``max``, so a per-frame raster would let one granted frame
+    of a cell reopen the neighbouring frames the creator never granted. Every cell
+    is therefore pooled by ``max`` and the pooled cell is written back across all
+    of its frames: the kept reducer is an identity, and the emitted raster is
+    exactly the permission the sampler applies.
+    """
     from PIL import Image, ImageChops
 
     ffmpeg = shutil.which("ffmpeg")
@@ -329,40 +368,45 @@ def _combined_strength_mask(grants: list[tuple[Path, str, tuple[int, int], float
             "-threads", "1", "-level", "3", "-pix_fmt", "gray", str(output)], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     survived = [False] * len(grants)
     try:
-        for frame in range(frames):
-            combined = Image.new("L", size)
-            for index, (path, kind, (start, end), strength, name) in enumerate(grants):
-                if kind == "video":
-                    reader = readers[index]
-                    if reader is None or reader.stdout is None:
-                        raise CompilationError(f"grant {name} mask reader is unavailable")
-                    data = reader.stdout.read(width * height * 3)
-                    if len(data) != width * height * 3:
-                        raise CompilationError(f"grant {name} mask video is short or has the wrong dimensions")
-                    if not data[::3] == data[1::3] == data[2::3]:
-                        raise CompilationError(f"grant {name} mask video frame {frame}: Color mask channels disagree")
-                    support = Image.frombytes("RGB", size, data).getchannel("R")
-                    if any(value not in (0, 255) for _, value in support.getcolors(maxcolors=256)):
-                        raise CompilationError(f"grant {name} mask red permission must be binary (0 or 255)")
-                else:
-                    support = static[index]
-                if not start <= frame < end or strength == 0:
-                    continue
-                weight = support.point(lambda pixel: round(pixel * strength)) if writer else support
-                if not survived[index]:
-                    # The pinned node samples bilinearly with align_corners=False
-                    # at 16x reduction: each token samples these four centres.
-                    pixels = weight.tobytes()
-                    survived[index] = any(
-                        any(pixels[(y + dy) * width + 7 + dx:(y + dy + 1) * width:16])
-                        for y in range(7, height - 1, 16) for dy in (0, 1) for dx in (0, 1)
-                    )
-                if writer:
-                    combined = ImageChops.lighter(combined, weight)
+        for start, stop in _raster_cells(frames):
+            cell = Image.new("L", size)
+            for frame in range(start, stop):
+                for index, (path, kind, (first, last), strength, name) in enumerate(grants):
+                    if kind == "video":
+                        reader = readers[index]
+                        if reader is None or reader.stdout is None:
+                            raise CompilationError(f"grant {name} mask reader is unavailable")
+                        data = reader.stdout.read(width * height * 3)
+                        if len(data) != width * height * 3:
+                            raise CompilationError(f"grant {name} mask video is short or has the wrong dimensions")
+                        if not data[::3] == data[1::3] == data[2::3]:
+                            raise CompilationError(f"grant {name} mask video frame {frame}: Color mask channels disagree")
+                        support = Image.frombytes("RGB", size, data).getchannel("R")
+                        if any(value not in (0, 255) for _, value in support.getcolors(maxcolors=256)):
+                            raise CompilationError(f"grant {name} mask red permission must be binary (0 or 255)")
+                    else:
+                        support = static[index]
+                    if not first <= frame < last or strength == 0:
+                        continue
+                    # The raster is checked at the strength the sampler applies, so
+                    # a grant too faint to survive 8-bit quantization is refused
+                    # rather than silently shipped as an empty permission.
+                    weight = support.point(lambda pixel: round(pixel * strength))
+                    if not survived[index]:
+                        # The pinned node samples bilinearly with align_corners=False
+                        # at 16x reduction: each token samples these four centres.
+                        pixels = weight.tobytes()
+                        survived[index] = any(
+                            any(pixels[(y + dy) * width + 7 + dx:(y + dy + 1) * width:16])
+                            for y in range(7, height - 1, 16) for dy in (0, 1) for dx in (0, 1)
+                        )
+                    cell = ImageChops.lighter(cell, weight)
             if writer:
                 if writer.stdin is None:
                     raise CompilationError("regions per pass: mask writer is unavailable")
-                writer.stdin.write(combined.tobytes())
+                # Broadcast the pooled cell across its own frames: the max reducer
+                # then has nothing left to lift.
+                writer.stdin.write(cell.tobytes() * (stop - start))
             elif grants[0][1] != "video" and (survived[0] or grants[0][3] == 0):
                 break
         if writer:
@@ -391,18 +435,31 @@ def _combined_strength_mask(grants: list[tuple[Path, str, tuple[int, int], float
 
 def _audio_time_mask(grants: list[tuple[int, int, float]], fixed: list[tuple[int, int]], *,
                      frames: int, destination: Path) -> tuple[Path, list[float], list[float]]:
-    """Encode per-frame mean strengths as lossless 16-bit RGB FFV1.
+    """Integrate the audio mask on the native 40 Hz grid and transport it losslessly.
 
-    Each 24 fps frame covers exactly 2000 samples at 48 kHz. Fixed audio has
-    priority, generated overlaps use the maximum strength, and the internal
-    H3 padding has zero generation weight. Quantization is 1/65535.
+    The H3 audio latent ticks at 40 Hz, so a ``frames``-long sampled run carries
+    ``Ta = round(frames * 40 / 24)`` ticks and each tick covers exactly 1,200
+    samples of 48 kHz PCM. The creator's sample grants are integrated directly on
+    that grid: there is no 24 fps intermediate and no linear resampling, so the
+    scalars the paired setter receives are the ticks the grants describe. A tick
+    that runs past the sampled source is integrated over the samples the source
+    has. Fixed audio has priority, generated overlaps use the maximum strength,
+    and the internal H3 padding has zero generation weight. Quantization is
+    1/65535.
     """
     import struct
+
+    from h3.generation import (H3_AUDIO_SAMPLES_PER_FRAME, H3_AUDIO_SAMPLES_PER_TICK,
+                               H3_AUDIO_TICK_HZ, audio_tick_count)
+
+    ticks = audio_tick_count(frames)
+    source_samples = frames * H3_AUDIO_SAMPLES_PER_FRAME
     requested = []
     quantized = []
     raw = bytearray()
-    for frame in range(frames):
-        first, last = frame * 2000, (frame + 1) * 2000
+    for tick in range(ticks):
+        first = tick * H3_AUDIO_SAMPLES_PER_TICK
+        last = min(first + H3_AUDIO_SAMPLES_PER_TICK, source_samples)
         edges = {first, last}
         for start, end, _strength in grants:
             if start < last and end > first:
@@ -417,14 +474,14 @@ def _audio_time_mask(grants: list[tuple[int, int, float]], fixed: list[tuple[int
                 continue
             weight = max((strength for a, b, strength in grants if a < end and b > start), default=0.0)
             weighted += (end - start) * weight
-        value = weighted / 2000
+        value = weighted / (last - first)
         code = round(value * 65535)
         requested.append(value)
         quantized.append(code / 65535)
         raw.extend(struct.pack("<HHH", code, code, code) * 64)
     output = destination / "audio-time-mask.mkv"
     command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb48le",
-               "-video_size", "8x8", "-framerate", "24", "-i", "-", "-fflags", "+bitexact",
+               "-video_size", "8x8", "-framerate", str(H3_AUDIO_TICK_HZ), "-i", "-", "-fflags", "+bitexact",
                "-flags:v", "+bitexact", "-c:v", "ffv1",
                "-pix_fmt", "gbrp16le", str(output)]
     try:
@@ -433,26 +490,14 @@ def _audio_time_mask(grants: list[tuple[int, int, float]], fixed: list[tuple[int
                                   "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise CompilationError(f"could not encode or decode the managed audio mask: {exc}") from exc
-    if len(decoded) != frames * 8 * 8 * 8:
-        raise CompilationError("managed audio mask frame count does not match the target")
-    for frame, value in enumerate(quantized):
-        pixels = decoded[frame * 512:(frame + 1) * 512]
+    if len(decoded) != ticks * 8 * 8 * 8:
+        raise CompilationError("managed audio mask tick count does not match the target")
+    for tick, value in enumerate(quantized):
+        pixels = decoded[tick * 512:(tick + 1) * 512]
         expected = round(value * 65535)
         if any(struct.unpack_from("<H", pixels, pixel * 8)[0] != expected for pixel in range(64)):
-            raise CompilationError(f"managed audio mask frame {frame} failed lossless red-channel verification")
+            raise CompilationError(f"managed audio mask tick {tick} failed lossless red-channel verification")
     return output, requested, quantized
-
-
-def _resample_audio_mask(values: list[float], ticks: int) -> list[float]:
-    """Match torch linear interpolation with align_corners=False."""
-    result = []
-    for tick in range(ticks):
-        position = max(0.0, min(len(values) - 1, (tick + 0.5) * len(values) / ticks - 0.5))
-        left = int(position)
-        right = min(left + 1, len(values) - 1)
-        weight = position - left
-        result.append(values[left] * (1 - weight) + values[right] * weight)
-    return result
 
 
 def _prepare_source_grants(request: H3Request, assets: Mapping[str, Path], destination: Path, *,
@@ -537,7 +582,8 @@ def _prepare_source_grants(request: H3Request, assets: Mapping[str, Path], desti
         mask_path, mask_kind, _, _, _ = grant_masks[0]
     if (len(grant_masks) == 1 or static_union) and during != (0, frame_load_cap):
         mask_path = _bounded_edit_mask(mask_path, kind=mask_kind, frames=frame_load_cap,
-                                       during=during, destination=destination)
+                                       during=_cell_aligned_window(during, frames=frame_load_cap),
+                                       destination=destination)
         mask_kind = "video"
         # Validate the exact transformed bytes that the managed graph receives.
         _combined_strength_mask([(mask_path, mask_kind, (0, frame_load_cap), sampler_strength, grant_masks[0][4])],
@@ -621,12 +667,12 @@ def _prepare_source_grants(request: H3Request, assets: Mapping[str, Path], desti
         except ValueError as exc:
             raise CompilationError(str(exc)) from exc
         mask_grants = [(0, raw_frames * 2000, 1.0)] if still_source else generated_audio
-        path, requested_mask, decoded_mask = _audio_time_mask(mask_grants, fixed_audio_spans,
-                                                               frames=raw_frames, destination=destination)
+        path, requested_ticks, decoded_ticks = _audio_time_mask(mask_grants, fixed_audio_spans,
+                                                                 frames=raw_frames, destination=destination)
         bindings["audio_time_mask"] = path
+        # The transport is the projection: ``Ta`` scalars on the model's own grid.
         audio_mask_values = {"format": "FFV1 gbrp16le 8x8 uniform RGB, red channel", "precision": "1/65535",
-                             "requested_frame_values": requested_mask, "decoded_frame_values": decoded_mask,
-                             "resampled_40hz": _resample_audio_mask(decoded_mask, round(raw_frames * 40 / 24)),
+                             "requested_tick_values": requested_ticks, "decoded_tick_values": decoded_ticks,
                              "padding": "generated" if still_source else "keep"}
     replacement_audio = None
     if fixed_replacements:
@@ -1313,10 +1359,10 @@ def _bind_still_inputs(state: dict[str, Any]) -> None:
     finally:
         mask_raw.unlink(missing_ok=True)
     fixed_audio = [tuple(span) for row, span in owners if row["stream"] == "audio"]
-    audio_path, requested_audio, decoded_audio = _audio_time_mask(
+    audio_path, requested_ticks, decoded_ticks = _audio_time_mask(
         [(0, frames * 2000, 1.0)], fixed_audio, frames=frames, destination=destination)
     state["paths"].update(source_video=Path(source["path"]), video_mask_0=mask_path)
-    if any(requested_audio):
+    if any(requested_ticks):
         state["paths"]["audio_time_mask"] = audio_path
     for occurrence, binding in guide_bindings.items():
         state["paths"][binding] = Path(source["prepared_stills"][occurrence]["path"])
@@ -1326,7 +1372,7 @@ def _bind_still_inputs(state: dict[str, Any]) -> None:
     state["inputs"] = replace(state["inputs"], guides=tuple(guides),
         placed=({"occurrence": context_id, "input_binding": "source_video", "start_time": 0.0,
                  "frame_count": frames,
-                 **({"audio_mask_binding": "audio_time_mask"} if any(requested_audio) else {})},),
+                 **({"audio_mask_binding": "audio_time_mask"} if any(requested_ticks) else {})},),
         grants=({"stream": "video", "source_occurrence": context_id,
                  "region_raster": {"input_binding": "video_mask_0", "kind": "video",
                                    "channel": "red", "sampler_strength": 1.0}},))
@@ -1335,8 +1381,7 @@ def _bind_still_inputs(state: dict[str, Any]) -> None:
         "requested_frame_count": source["requested_frame_count"],
         "sampled_frame_count": frames, "delivered_frame_count": source["delivered_frame_count"],
         "video_time_mask": {"frame_values": video_mask, "padding": "generated except frozen still chunks"},
-        "audio_time_mask": {"requested_frame_values": requested_audio, "decoded_frame_values": decoded_audio,
-                            "resampled_40hz": _resample_audio_mask(decoded_audio, round(frames * 40 / 24)),
+        "audio_time_mask": {"requested_tick_values": requested_ticks, "decoded_tick_values": decoded_ticks,
                             "padding": "generated"},
     }
 
@@ -1380,16 +1425,8 @@ def _lower_job_masks(state: dict[str, Any]) -> None:
             raise CompilationError(str(exc)) from exc
         return
     if state.get("prefix"):
-        owners = state["job"]["placed"]
-        prefix = next(row for row in owners if row["stream"] == "video")
-        item = next(row for row in state["request"].value["media"]
-                    if row["occurrence_id"] == prefix["occurrence"])
-        state["paths"]["source_video"] = state["assets"][item["asset"]]
-        placed = tuple({**row, "input_binding": "source_video",
-                        "frame_count": prefix["interval"][1]} if row["stream"] == "video" else dict(row)
-                       for row in owners)
-        state["inputs"] = replace(state["inputs"], placed=placed,
-                                  grants=tuple(state["job"]["grants"]))
+        from h3.generation import _bind_prefix_inputs
+        _bind_prefix_inputs(state)
         return
     from h3.generation import _bind_insert_inputs, _is_insert_job
     if _is_insert_job(state["job"]):
@@ -1403,7 +1440,7 @@ def _lower_job_masks(state: dict[str, Any]) -> None:
         return
     if not state["source_latent"]:
         return
-    from h3.generation import LIMITS, _socket_mask_values
+    from h3.generation import LIMITS, _socket_mask_tick_values
     from .spec import canonical_spec
 
     request, assets, destination = state["request"], state["assets"], state["destination"]
@@ -1434,15 +1471,14 @@ def _lower_job_masks(state: dict[str, Any]) -> None:
         canvas_size=size, preparation=state["preparation"])
     audio_mask = contribution['audio_mask_values']
     if audio_mask is not None:
-        decoded = audio_mask['decoded_frame_values']
-        factors = _socket_mask_values(state['socket_assembly'], 'audio', frames=len(decoded))
+        decoded = audio_mask['decoded_tick_values']
+        # The graph multiplies the provider's restrictions into the transported
+        # tick mask, so the evidence multiplies the same factors on the same
+        # native grid: a claim's frames round outward onto every tick they touch.
+        factors = _socket_mask_tick_values(state['socket_assembly'], frames=frames, ticks=len(decoded))
         if factors is not None:
-            # The native node resamples the graph's product, not its operands.
-            effective = [value * factor for value, factor in zip(decoded, factors, strict=True)]
-            source_ticks = audio_mask['resampled_40hz']
-            audio_mask.update(source_resampled_40hz=source_ticks,
-                provider_frame_multipliers=factors, effective_frame_values=effective,
-                resampled_40hz=_resample_audio_mask(effective, len(source_ticks)))
+            audio_mask.update(provider_tick_multipliers=factors,
+                effective_tick_values=[value * factor for value, factor in zip(decoded, factors, strict=True)])
     state["paths"].update(contribution["bindings"])
     inputs = state["inputs"]
     grants = [dict(grant) for grant in inputs.grants]
@@ -1693,21 +1729,116 @@ def _bind_snapshot_files(manifest, snapshot, assets, assembly, destination):
         manifest['workflow_inputs'] = archive['workflow_inputs']
 
 
+_TARGET_CLASSES = ('MiniMaxH3ReferenceToVideo', 'MiniMaxH3ImageToVideo')
+_LOADER_FIELDS = {'LoadImage': 'image', 'VHS_LoadVideoFFmpeg': 'video', 'LoadAudio': 'audio'}
+
+
+def _linked(value: Any) -> str | None:
+    """The producing node of an API link ``[node, output]``, else ``None``."""
+    return value[0] if isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[0], str) else None
+
+
+def _reaches(api: Mapping[str, Any], start: str, goal: str) -> bool:
+    """Whether ``goal`` is ``start`` or one of its upstream producers in the emitted graph."""
+    pending, seen = [start], set()
+    while pending:
+        ident = pending.pop()
+        if ident == goal:
+            return True
+        if ident in seen or ident not in api:
+            continue
+        seen.add(ident)
+        pending.extend(source for value in api[ident].get('inputs', {}).values()
+                       if (source := _linked(value)) is not None)
+    return False
+
+
+def _bind_reference_controls(job: Mapping[str, Any], snapshot: Any, manifest: Mapping[str, Any],
+                             bindings: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Resolve authored values to compiled occurrences and name the graph that must carry them.
+
+    Each row keeps the loader node, the bytes it loads, and the target node and
+    input that receive it, so sealing can compare the claim with the emitted
+    graph rather than trust the compiler's own table.
+    """
+    from providers.reference_contract import ReferenceContractError, admit_controls, bind_controls
+
+    from .stages import reference_projection
+    try:
+        rows = bind_controls(admit_controls(snapshot, job['controls'], job['conditioning'], job.get('branches', ())),
+                             reference_projection(job, manifest)[1])
+    except ReferenceContractError as exc:
+        raise CompilationError(str(exc)) from exc
+    compiled = {row['occurrence']: row for row in manifest['capabilities']['conditioning']}
+    prepared = {row['occurrence']: row.get('prepared_sha256') for row in bindings['occurrence_bindings']}
+    branch_ids = [branch.get('id', f'branch-{index}') for index, branch in enumerate(job.get('branches') or ())]
+    specs = job.get('branches') or ({'encoder': 'Omni'},)
+    bound = []
+    for row in rows:
+        index = branch_ids.index(row['branch']) if 'branch' in row else 0
+        first_frame = specs[index]['encoder'] == 'FirstFrame'
+        if first_frame and row['port'] != 'ref_images.ref_image_0':
+            raise CompilationError(f"{row['input_id']}.{row['component']}: a FirstFrame branch encodes only its one image")
+        bound.append({**row, 'binding': compiled[row['occurrence']]['input_binding']['binding'],
+                      'sha256': prepared[row['occurrence']],
+                      'target': 'target' if index == 0 else f'target_{index}',
+                      'wire': 'first_frame' if first_frame else row['port']})
+    return bound
+
+
+def _validate_reference_controls(manifest: Mapping[str, Any], api: Mapping[str, Any]) -> None:
+    """Every authored value must reach its occurrence's bytes through the emitted graph."""
+    assets = {row['binding']: row for row in manifest.get('managed_assets', {}).get('manifest', {}).get('assets', ())}
+    for row in manifest.get('reference_controls', ()):
+        label = f"{row['input_id']}.{row['component']}"
+        target = api.get(row['target'])
+        source = _linked((target or {}).get('inputs', {}).get(row['wire']))
+        loader = api.get(row['binding'])
+        field = _LOADER_FIELDS.get((loader or {}).get('class_type'))
+        if target is None or source is None or field is None or not _reaches(api, source, row['binding']):
+            raise CompilationError(f"{label}: the emitted graph does not wire {row['wire']} on {row['target']} "
+                                   f"from {row['binding']}; this route cannot carry the value")
+        record = assets.get(row['binding'])
+        if (record is None or record['sha256'] != row['sha256']
+                or loader['inputs'].get(field) != manifest['workflow_inputs'].get(row['binding'])):
+            raise CompilationError(f"{label}: {row['binding']} does not load the bytes of occurrence {row['occurrence']}")
+
+
+def _validate_emitted_graph(manifest: Mapping[str, Any], api: Mapping[str, Any]) -> None:
+    """Compare the socket assembly's claims with the graph that was actually emitted."""
+    assembly = manifest.get('socket_assembly') or {}
+    for row in assembly.get('lowerings', ()):
+        emitted = [ident for ident in api if ident == row['node_id'] or ident.startswith(row['node_id'] + '::')]
+        if not emitted:
+            raise CompilationError(f"{row['provider']}.{row['id']}: lowering node {row['node_id']} is absent from the emitted graph")
+        wrong = sorted({api[ident]['class_type'] for ident in emitted} - {row['node']['class']})
+        if wrong:
+            raise CompilationError(f"{row['provider']}.{row['id']}: emitted {wrong} where {row['node']['class']} was admitted")
+    frames = len(assembly.get('frame_map', ()))
+    for ident, node in api.items():
+        length = node.get('inputs', {}).get('length') if node.get('class_type') in _TARGET_CLASSES else None
+        if type(length) is int and length != frames:
+            raise CompilationError(f"{ident}: emitted {length} sampled frames but the socket frame map holds {frames}")
+    _validate_reference_controls(manifest, api)
+
+
 def _seal_contribution_snapshot(manifest: dict[str, Any], snapshot: Any) -> dict[str, Any]:
     """Bind the existing admitted snapshot to every native compiler result."""
     from vibecomfy.cli_loader import load_workflow_any
     graph = load_workflow_any(manifest['workflow']['workflow.py']['path'])
     _validate_snapshot_graph(snapshot, graph)
-    if 'socket_assembly' in manifest:
+    if 'socket_assembly' in manifest or manifest.get('reference_controls'):
         api = graph.compile('api', run_inputs=manifest['workflow_inputs'])
+        _validate_emitted_graph(manifest, api)
         calls = []
-        for row in manifest['socket_assembly']['lowerings']:
+        for row in manifest.get('socket_assembly', {}).get('lowerings', ()):
             for ident in sorted(api):
                 if ident == row['node_id'] or ident.startswith(row['node_id'] + '::'):
                     calls.append({'provider': row['provider'], 'lowering': row['id'], 'node_id': ident,
                                   'node': row['node'], 'inputs': api[ident]['inputs'],
                                   'output': row['output'], 'outputs': row['outputs']})
-        manifest['socket_assembly']['calls'] = calls
+        if 'socket_assembly' in manifest:
+            manifest['socket_assembly']['calls'] = calls
     document = snapshot.as_dict()
     manifest['contribution_snapshot_digest'] = snapshot.digest
     from providers.contributions import selected_provider_metadata
@@ -1748,7 +1879,7 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
         raise CompilationError(str(exc)) from exc
     video_owners = [row for row in job["placed"] if row["stream"] == "video"]
     video_occurrences = {row["occurrence"] for row in video_owners}
-    from h3.generation import _bridge_context_plan, _is_bridge_job
+    from h3.generation import _bridge_context_plan, _is_bridge_job, is_backed_suffix_still
     bridge = None
     if _is_bridge_job(job):
         try:
@@ -1756,38 +1887,46 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
         except ValueError as exc:
             raise CompilationError(str(exc)) from exc
     stills = [row["still"] for row in video_owners if row.get("modality") == "image"]
+    moving = [row for row in video_owners if row.get("modality") == "video"]
+    placed_prefix = (len(moving) == 1 and moving[0]["interval"][0] == 0
+                    and moving[0]["interval"][1] < job["canvas"]["frames"])
     # Keep the existing single frame-zero chunk route and its requested-length
-    # source contract. New placements need the full sampled canvas binder.
-    still_canvas = bool(stills) and not (
+    # source contract. New placements need the full sampled canvas binder, but a
+    # preserved prefix routes its own context: stills inside its suffix are
+    # backed writers on that route, never a still canvas (Plan 157 LM-4).
+    still_canvas = bool(stills) and not placed_prefix and not (
         len(job["placed"]) == 1 and len(stills) == 1
         and stills[0]["requested_frame"] == 0 and stills[0]["hold"] == "chunk")
     if len(video_occurrences) > 1 and bridge is None:
-        prefix = next((row for row in video_owners if row.get("modality") == "video"
-                       and row["interval"][0] == 0 and row["interval"][1] < job["canvas"]["frames"]), None)
+        prefix = next((row for row in moving if row["interval"][0] == 0
+                       and row["interval"][1] < job["canvas"]["frames"]), None)
         if prefix is not None:
-            other = next(row for row in video_owners if row["occurrence"] != prefix["occurrence"])
-            raise CompilationError(f"{other['id']} and prefix {prefix['id']}: exact placements cannot share "
-                                   "this context; use two jobs")
-        if not still_canvas:
+            # A timeline still with a chunk hold is an exact owner inside the
+            # generated suffix and the prefix builder backs it, so it is never a
+            # second source and never changes which occurrence owns the context
+            # (Plan 157 LM-4).
+            other = next((row for row in video_owners if row["occurrence"] != prefix["occurrence"]
+                          and not is_backed_suffix_still(row)), None)
+            if other is not None:
+                raise CompilationError(f"{other['id']} and prefix {prefix['id']}: exact placements cannot share "
+                                       "this context; use two jobs")
+        if not stills:
             raise CompilationError("the source latent lowering currently requires one placed picture occurrence")
     video_grants = [row for row in job["grants"] if row["stream"] == "video" and row["action"] == "generate"]
     regional = any(not (grant.get("region") or {}).get("full_frame") for grant in video_grants)
     audio_grants = [row for row in job["grants"] if row["stream"] == "audio"
                     and row["action"] == "generate" and row["strength"] > 0]
-    placed_prefix = (len(video_owners) == 1 and video_owners[0].get("modality") == "video"
-                    and video_owners[0]["interval"][0] == 0
-                    and video_owners[0]["interval"][1] < job["canvas"]["frames"])
     from h3.generation import authored_control_refusal
     refusal = authored_control_refusal("place", "sealed_continuation", job["grants"]) if placed_prefix else None
     if refusal:
         raise CompilationError(refusal)
     if placed_prefix:
         for grant in job["grants"]:
-            end = video_owners[0]["interval"][1] * (2000 if grant["stream"] == "audio" else 1)
+            end = moving[0]["interval"][1] * (2000 if grant["stream"] == "audio" else 1)
             first, last = grant["interval"]
             if (grant["action"] == "generate" and grant["strength"] > 0
                     and max(0, first) < min(end, last)):
-                raise CompilationError(f"{grant['id']}: cannot modify continuation prefix {video_owners[0]['id']}; "
+                raise CompilationError(f"{grant['id']}: cannot modify continuation prefix {moving[0]['id']}; "
                                        "edit it first, then continue that result in a second job (two jobs)")
     continuation = placed_prefix and not video_grants
     adapters = job["model"].get("adapters", [])
@@ -1807,7 +1946,7 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
     from h3.generation import generation_timing, prepare_socket_assembly
     try:
         if continuation:
-            continuation_time = plan_continuation(source_end=Fraction(video_owners[0]['interval'][1], 24),
+            continuation_time = plan_continuation(source_end=Fraction(moving[0]['interval'][1], 24),
                 output_duration=Fraction(job['canvas']['frames'], 24))
             origin = continuation_time.source_frames - continuation_time.context_frames
             frame_map = tuple(range(origin, origin + continuation_time.raw_extension_frames))
@@ -1828,7 +1967,7 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
             arrangement='continuation' if continuation else 'bridge' if bridge is not None else 'native', kept_frames=kept_frames,
             kept_audio_samples=kept_audio_samples)
     except (ValueError, KeyError, TypeError) as exc:
-        label = f"{video_owners[0]['id']}: " if continuation else ""
+        label = f"{moving[0]['id']}: " if continuation else ""
         raise CompilationError(label + str(exc)) from exc
     destination.mkdir(parents=True, exist_ok=True)
     if adapters:
@@ -1853,6 +1992,8 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
     manifest = _lower_job_compose(state)
     manifest['socket_assembly'] = sockets
     _bind_snapshot_files(manifest, snapshot, assets, sockets, destination)
+    if job.get('controls'):
+        manifest['reference_controls'] = _bind_reference_controls(job, snapshot, manifest, bindings)
     return _seal_contribution_snapshot(manifest, snapshot)
 
 

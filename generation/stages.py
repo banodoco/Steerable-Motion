@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .errors import PreparationError
 from .request import H3Request, _asset_ids, normalize_request
@@ -84,6 +84,101 @@ def source_asset_lineage(plan: Mapping[str, Any]) -> dict[str, Any]:
                              "fit": output["fit"]}}
 
 
+def _protected_spans(values: Sequence[float]) -> list[tuple[int, int]]:
+    """Half-open spans of one fully protected run (``0.0``) in a per-frame mask."""
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    for index, value in enumerate(values):
+        if value == 0.0 and start is None:
+            start = index
+        elif value != 0.0 and start is not None:
+            spans.append((start, index))
+            start = None
+    if start is not None:
+        spans.append((start, len(values)))
+    return spans
+
+
+def _latent_delivery_view(compilation: Mapping[str, Any], timing: Any,
+                          capabilities: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The sampler grid this compilation consumes, derived from the pinned projection.
+
+    ``R`` sampled frames become ``Tv`` video latents on the canonical
+    ``1,4,4,4,4`` grid and ``Ta = round(R * 40 / 24)`` audio ticks of 1,200
+    samples at 48 kHz. The grid is derived here with the same functions the graph
+    is built from, so the sealed plan, a dry run and a reload all state the grid
+    the pinned consumers apply instead of restating it by hand. A compilation
+    whose recorded transport or anchor disagrees with its own run is refused
+    rather than published.
+    """
+    from h3.generation import (H3_AUDIO_SAMPLES_PER_FRAME, H3_AUDIO_SAMPLES_PER_TICK,
+                               audio_tick_count)
+    from h3.masks import project_latent_grid
+    from h3.timing import is_h3_run, latent_frame_count
+
+    raw = timing.get("raw_frames") if isinstance(timing, Mapping) else None
+    if type(raw) is not int or not is_h3_run(raw):
+        return None
+    holds: list[dict[str, Any]] = []
+
+    def hold(source: str, span: Any, strength: float, label: str) -> None:
+        if (not isinstance(span, (list, tuple)) or len(span) != 2
+                or type(span[0]) is not int or type(span[1]) is not int
+                or not 0 <= span[0] < span[1] <= raw):
+            raise ValueError(f"H3 {label} {span!r} is outside the sampled run of {raw} frames")
+        holds.append({"source": source, "frames": [span[0], span[1]], "strength": float(strength)})
+
+    prefix = capabilities.get("prefix_context")
+    if isinstance(prefix, Mapping):
+        context = prefix.get("context_frames")
+        hold("prefix_context", (0, context) if type(context) is int else None, 0.0, "prefix context")
+        for row in prefix.get("anchors", ()):
+            if isinstance(row, Mapping):
+                hold(f"still:{row.get('id', row.get('occurrence'))}", row.get("sampled_chunk"), 0.0,
+                     "still anchor")
+    video_mask = capabilities.get("video_time_mask")
+    if isinstance(video_mask, Mapping) and isinstance(video_mask.get("frame_values"), list):
+        for start, stop in _protected_spans(video_mask["frame_values"]):
+            hold("still_hold", (start, stop), 0.0, "still hold")
+    assembly = compilation.get("socket_assembly")
+    for claim in (assembly.get("mask_claims", ()) if isinstance(assembly, Mapping) else ()):
+        if isinstance(claim, Mapping) and claim.get("stream") == "video":
+            hold(f"provider:{claim.get('provider')}", claim.get("interval"), claim.get("strength", 1.0),
+                 "video mask claim")
+    projection = project_latent_grid(frames=raw, grants=[(0, raw, 1.0)],
+        holds=[(row["frames"][0], row["frames"][1], row["strength"]) for row in holds])
+    audio: dict[str, Any] = {"ticks": audio_tick_count(raw),
+                             "samples_per_tick": H3_AUDIO_SAMPLES_PER_TICK}
+    transport = capabilities.get("audio_time_mask")
+    if isinstance(transport, Mapping):
+        decoded = transport.get("decoded_tick_values")
+        # The transport is the projection: one scalar per native tick, so any
+        # other length is a different grid and is never published as this run's.
+        if not isinstance(decoded, list) or len(decoded) != audio["ticks"]:
+            raise ValueError(
+                f"H3 audio mask transport carries {len(decoded) if isinstance(decoded, list) else None} ticks, "
+                f"but a {raw}-frame run has {audio['ticks']}")
+        audio["transport_ticks"] = len(decoded)
+    if isinstance(prefix, Mapping) and type(prefix.get("context_frames")) is int:
+        # Every admitted context (39 + 51k frames) is a whole number of ticks, so
+        # its eight-tick audio feather lands exactly on the transported grid.
+        audio["context_ticks"] = (prefix["context_frames"] * H3_AUDIO_SAMPLES_PER_FRAME
+                                  // H3_AUDIO_SAMPLES_PER_TICK)
+    return {
+        "video": {
+            "sampled_frames": raw,
+            "latents": latent_frame_count(raw),
+            "groups": "canonical 1,4,4,4,4 temporal coverage; Tv = 2 + 5k",
+            "holds": holds,
+            "protected_steps": [index for index, value in enumerate(projection.cells) if value == 0.0],
+            "restricted_steps": [index for index, value in enumerate(projection.cells) if value < 1.0],
+            "pooling": "grants pool by max and holds by min per latent cell, then broadcast across their group",
+        },
+        "audio": audio,
+        "delivery": "composition restores source pixels and PCM after model-output mux",
+    }
+
+
 def _sealed_plan(compilation: Mapping[str, Any], *, preparation: Mapping[str, Any] | None = None) -> dict[str, Any]:
     capabilities = compilation.get("capabilities", {})
     contract = capabilities.get("output_contract")
@@ -124,10 +219,10 @@ def _sealed_plan(compilation: Mapping[str, Any], *, preparation: Mapping[str, An
     # tags and graph bindings. Keep this projection path-free for dry-run and
     # settled-result consumers; never copy it into compilation.json.
     conditioning = capabilities.get("conditioning") if isinstance(capabilities, Mapping) else None
+    timing = compilation.get("generation_timing")
+    if not isinstance(timing, Mapping) and isinstance(capabilities, Mapping):
+        timing = capabilities.get("generation_timing")
     if isinstance(conditioning, list):
-        timing = compilation.get("generation_timing")
-        if not isinstance(timing, Mapping) and isinstance(capabilities, Mapping):
-            timing = capabilities.get("generation_timing")
         measurements = {}
         if isinstance(preparation, Mapping):
             measurements = {row.get("occurrence"): row for row in preparation.get("conditioning_measurements", [])
@@ -169,20 +264,29 @@ def _sealed_plan(compilation: Mapping[str, Any], *, preparation: Mapping[str, An
     if isinstance(requested_audio_grants, list):
         audio_view["requested_grants"] = [dict(row) for row in requested_audio_grants if isinstance(row, Mapping)]
     if isinstance(audio_time_mask, Mapping):
+        # The transport already carries the model's own 40 Hz tick grid, so the
+        # effective mask is the decoded tick mask itself: nothing is resampled
+        # between the compiler's integration and the paired setter.
+        decoded = list(audio_time_mask.get("decoded_tick_values", []))
+        effective = audio_time_mask.get("effective_tick_values")
         audio_view["effective_40hz_mask"] = {
-            "values": list(audio_time_mask.get("resampled_40hz", [])),
-            "basis": "compiler resampling of the decoded per-frame mask",
+            "values": list(effective) if isinstance(effective, list) else decoded,
+            "basis": "direct 40 Hz integration of the decoded tick mask",
             "precision": audio_time_mask.get("precision"),
         }
-        audio_view["decoded_frame_mask"] = list(audio_time_mask.get("decoded_frame_values", []))
+        audio_view["decoded_frame_mask"] = decoded
     if isinstance(expected_audio_spans, list):
         audio_view["expected_delivered_sample_spans"] = [dict(row) for row in expected_audio_spans if isinstance(row, Mapping)]
-    if audio_view:
+    latent_view = _latent_delivery_view(compilation, timing, capabilities)
+    if audio_view or latent_view:
         view = plan.get("reference_view")
         if not isinstance(view, dict):
             view = {"references": []}
             plan["reference_view"] = view
-        view["audio"] = audio_view
+        if audio_view:
+            view["audio"] = audio_view
+        if latent_view:
+            view["latent_delivery"] = latent_view
     resolved_view = plan.get("resolved_job_view")
     if isinstance(resolved_view, dict):
         reference_projection = plan.get("reference_view")
@@ -198,44 +302,13 @@ def _sealed_plan(compilation: Mapping[str, Any], *, preparation: Mapping[str, An
     return plan
 
 
-def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the path-free requested/effective/delivered view from sealed job data."""
-    from copy import deepcopy
+def reference_projection(job: Mapping[str, Any], compilation: Mapping[str, Any]):
+    """The compiler's one occurrence join: references, tag rows and the provider-neutral view.
 
-    job = preparation["job"]
-    timing = compilation.get("generation_timing") or compilation.get("capabilities", {}).get("generation_timing") or {}
-    raw = timing.get("raw_frames")
-    frames = timing.get("requested_frames", job["canvas"]["frames"])
-    latent_origin = 0
-    # Continuation samples a context-bearing extension, not the full output.
-    # Project its latent chunks into the same output-frame clock as the grants.
+    Shared by the settled job view and by ``compile_job``, so authored values
+    resolve against exactly the rows a client later reads.
+    """
     continuation = compilation.get("continuation_timing")
-    if isinstance(continuation, Mapping):
-        raw = continuation["raw_extension_frames"]
-        frames = continuation["requested_output_frames"]
-        latent_origin = continuation["source_frames"] - continuation["context_frames"]
-    chunks = []
-    if type(raw) is int:
-        cursor = 0
-        while cursor < raw:
-            width = 1 if cursor % 17 == 0 else min(4, 17 - cursor % 17)
-            chunks.append([latent_origin + cursor, latent_origin + min(raw, cursor + width)])
-            cursor += width
-    video_influence = []
-    for grant in job["grants"]:
-        if grant.get("stream") != "video" or grant.get("action") != "generate":
-            continue
-        first, last = grant["interval"]
-        effective = [span for span in chunks if span[0] < last and first < span[1]]
-        video_influence.append({"grant": grant["id"], "requested_frames": [first, last],
-                                "effective_latent_spans": effective})
-
-    def intervals(stream: str, field: str) -> list[list[int]]:
-        schedule = preparation.get("mask_schedule", {}).get(stream, {})
-        clock = 24 if stream == "video" else 48000
-        return [[round(float(a) * clock), round(float(b) * clock)]
-                for a, b in schedule.get(field, [])]
-
     compiled_references = compilation.get("capabilities", {}).get("conditioning", [])
     conditioning = {row["occurrence"]: row for row in job.get("conditioning", [])}
     references = []
@@ -293,6 +366,48 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
           "occurrence": row["occurrence"], "port": row["port"], "slot": row["tag"],
           "for": row["for"]} for row in tag_bindings),
         key=lambda row: (row.get("branch", ""), row["input_id"], row["component"], row["port"]))
+    return references, tag_bindings, occurrence_bindings
+
+
+def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str, Any]) -> dict[str, Any]:
+    """Build the path-free requested/effective/delivered view from sealed job data."""
+    from copy import deepcopy
+
+    job = preparation["job"]
+    timing = compilation.get("generation_timing") or compilation.get("capabilities", {}).get("generation_timing") or {}
+    raw = timing.get("raw_frames")
+    frames = timing.get("requested_frames", job["canvas"]["frames"])
+    latent_origin = 0
+    # Continuation samples a context-bearing extension, not the full output.
+    # Project its latent chunks into the same output-frame clock as the grants.
+    continuation = compilation.get("continuation_timing")
+    if isinstance(continuation, Mapping):
+        raw = continuation["raw_extension_frames"]
+        frames = continuation["requested_output_frames"]
+        latent_origin = continuation["source_frames"] - continuation["context_frames"]
+    chunks = []
+    if type(raw) is int:
+        cursor = 0
+        while cursor < raw:
+            width = 1 if cursor % 17 == 0 else min(4, 17 - cursor % 17)
+            chunks.append([latent_origin + cursor, latent_origin + min(raw, cursor + width)])
+            cursor += width
+    video_influence = []
+    for grant in job["grants"]:
+        if grant.get("stream") != "video" or grant.get("action") != "generate":
+            continue
+        first, last = grant["interval"]
+        effective = [span for span in chunks if span[0] < last and first < span[1]]
+        video_influence.append({"grant": grant["id"], "requested_frames": [first, last],
+                                "effective_latent_spans": effective})
+
+    def intervals(stream: str, field: str) -> list[list[int]]:
+        schedule = preparation.get("mask_schedule", {}).get(stream, {})
+        clock = 24 if stream == "video" else 48000
+        return [[round(float(a) * clock), round(float(b) * clock)]
+                for a, b in schedule.get(field, [])]
+
+    references, tag_bindings, occurrence_bindings = reference_projection(job, compilation)
     from providers.contributions import selected_provider_metadata, snapshot_from_job
     snapshot = snapshot_from_job(job)
     requested_grants = []
@@ -327,6 +442,19 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
         "provider_requirements": snapshot.as_dict()["node_requirements"],
         "provider_model_requirements": snapshot.as_dict()["model_requirements"],
     }
+    sealed_controls = compilation.get("reference_controls")
+    if job.get("controls") or sealed_controls:
+        from providers.reference_contract import (
+            GRAPH_IDENTITY_FIELDS, ReferenceContractError, admit_controls, bind_controls)
+        try:
+            expected = bind_controls(admit_controls(snapshot, job.get("controls", ()), job["conditioning"],
+                                                    job.get("branches", ())), tag_bindings)
+        except ReferenceContractError as exc:
+            raise ValueError(f"H3 reference controls no longer bind to the compiled job: {exc}") from exc
+        if [{key: value for key, value in row.items() if key not in GRAPH_IDENTITY_FIELDS}
+                for row in sealed_controls or ()] != expected:
+            raise ValueError("H3 reference controls differ from the compiled projection")
+        view["reference_controls"] = deepcopy(expected)
     if isinstance(job["prompt"], list):
         view["prompt_timing"] = {"status": "soft", "interval_units": "frames",
                                  "interval_semantics": "half_open", "fps": job["canvas"]["fps"],
@@ -348,6 +476,13 @@ def _resolved_job_view(preparation: Mapping[str, Any], compilation: Mapping[str,
             from h3.generation import contribution_receipt_labels
             labels = contribution_receipt_labels(snapshot)
         view["contribution_receipt_labels"] = deepcopy(labels)
+        pair = assembly.get("pair")
+        if pair is not None:
+            # One report path: the admitted reducer's node and its one report output.
+            view["pair_join"] = {"provider": pair["provider"], "lowering": pair["lowering"],
+                                 "roles": {"A": pair["a"], "B": pair["b"]}, "node_id": pair["node_id"],
+                                 "report": ({"node_id": pair["node_id"], "output": pair["report"]}
+                                            if pair.get("report") else None)}
     return view
 
 
@@ -448,7 +583,7 @@ def compile_stages(request: H3Request, files: Mapping[str, Any], destination: Pa
 
     # Check the supplied bytes before even a matching cached digest can
     # authorize temporary staging. Preparation rechecks the staged bytes.
-    if request._pending_output_check:
+    if request.pending_output_check:
         prepare_request(request, asset_map=files, out_dir=destination, frozen_source=frozen_source,
                         _output_check_only=True)
 

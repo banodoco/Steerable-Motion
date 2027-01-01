@@ -63,8 +63,14 @@ shape, while a video mask can follow movement. Build and inspect masks with
 active generated video edits must also share a reference set. Use separate
 sequential passes when these differ. Heed other refusals in the plan. Fixed
 replacement audio must match its edit span in length. A generated audio edit
-instead creates new sound.
-See [reference](reference.md) for limits and operational details.
+instead creates new sound. See [reference](reference.md) for limits and
+operational details.
+
+A mask lands on the model's own cells, not the frames you drew it on: a video
+region is pooled over the four-frame latent cell that contains it, so a short
+region can protect its neighbours in that cell, and sound keeps one value per
+40 Hz tick. The dry run lists the protected and restricted steps; check them
+before submitting.
 
 ## Choose a recipe
 

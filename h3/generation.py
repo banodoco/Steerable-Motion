@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Mapping, TypedDict
 
 from .engine_facts import facts
-from .timing import ContinuationTiming, frame_index, plan_continuation, smallest_h3_run_at_least
+from .timing import (ContinuationTiming, frame_index, plan_continuation, smallest_h3_run_at_least,
+                     temporal_group_span)
 
 
 class _BuilderSlotValues(TypedDict):
@@ -33,8 +34,25 @@ _BUILDER_SLOT_VALUES: _BuilderSlotValues = {"image": 9, "video": 3, "audio": 3}
 _JOB_LENGTH_FRAME_VALUES: _JobLengthFrameValues = {"min": 5, "max": 3600, "stride": 17}
 
 DEFAULT_SIZE = (1024, 576)
+
 CHARACTER_SWAP_ID = "character_swap_v1"
 REF2VA_MODEL = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+
+# The pinned H3 video VAE pools 16x16 image pixels into one latent cell, so the
+# paired setter's video mask grid is ``[Tv, H/16, W/16]`` (Plan 157, F8).
+H3_LATENT_PIXEL_POOL = 16
+
+# The pinned H3 audio latent ticks at 40 Hz: one 1,200-sample tick per 25 ms of
+# 48 kHz PCM, so one 24 fps sampled frame (2,000 samples) spans five thirds of a
+# tick. The compiler transports the audio mask on that grid (Plan 157 LM-3).
+H3_AUDIO_TICK_HZ = 40
+H3_AUDIO_SAMPLES_PER_TICK = 48_000 // H3_AUDIO_TICK_HZ
+H3_AUDIO_SAMPLES_PER_FRAME = 48_000 // 24
+
+
+def audio_tick_count(frames: int) -> int:
+    """``Ta = round(R x 40 / 24)``: the native 40 Hz tick count of a sampled run."""
+    return round(Fraction(frames * H3_AUDIO_TICK_HZ, 24))
 
 # The limits are grouped by the request lever that owns each rule.
 LIMITS = {
@@ -253,6 +271,28 @@ LIMITS = {
 # Runtime pins stay identical; the admitted pass selects one inventory.
 LIMITS["place"]["node_requirements"].extend([{'when': 'captured_continuation', 'source': 'ComfyUI-H3-Motion-Context-MultiRef', 'repository': 'https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef.git', 'commit': '361624fb406b63eb6694442eac6c895fc1533a70', 'classes': ['MiniMaxH3AVExtensionController', 'MiniMaxH3AVSourceAudioModeParam', 'MiniMaxH3AVStartModeParam', 'MiniMaxH3AudioVAECompatibility', 'MiniMaxH3CropTo32', 'MiniMaxH3CustomKeyframes', 'MiniMaxH3FinalizeVHSOutput', 'MiniMaxH3GeneratedAVMaskedContext', 'MiniMaxH3LastActiveVHSPreviewBarrier', 'MiniMaxH3ReferenceToVideo', 'MiniMaxH3SigmaShift', 'MiniMaxH3SourceAudioPolicy', 'MiniMaxH3SourceAudioRegenLength', 'MiniMaxH3SourceAudioRegenMask', 'MiniMaxH3StartCanvasSelector', 'MiniMaxH3StartMaskedContext', 'MiniMaxH3StreamLiveExtensionAVToVHS', 'MiniMaxH3Validate24FPSVideo'], 'source_kind': 'astrid_rule', 'source_ref': 'Plan 66 CC-2'}, {'when': 'captured_continuation', 'source': 'ComfyUI-VideoHelperSuite', 'repository': 'https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git', 'commit': '4ee72c065db22c9d96c2427954dc69e7b908444b', 'classes': ['VHS_LoadVideoFFmpeg', 'VHS_VideoCombine'], 'source_kind': 'astrid_rule', 'source_ref': 'Plan 66 CC-2'}])
 
+# A preserved prefix whose suffix pins exact timeline stills also needs the
+# donor's backed keyframes writer, which relinks each still's latent step
+# instead of refusing the arrangement (Plan 157 LM-4, F2).
+LIMITS["place"]["node_requirements"].extend([
+    {"when": "prefix_stills", "source": "ComfyUI-H3-Motion-Context-MultiRef",
+     "repository": "https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef.git",
+     "commit": "361624fb406b63eb6694442eac6c895fc1533a70",
+     "classes": ["MiniMaxH3CustomKeyframesMasked"],
+     "source_kind": "astrid_rule", "source_ref": "Plan 157 LM-4"},
+])
+
+# The pinned backed-keyframes writer's declared native ports (Plan 157 LM-4, F2).
+# It is a picture-only writer: the incoming audio stream and its mask survive
+# unchanged, so no audio port is declared or bound.
+H3_BACKED_KEYFRAMES_PORTS = {
+    "native_input_names": ["latent", "vae", "keyframe_state", "indexing", "crop",
+                           "keyframe_position_1", "keyframe_image_1"],
+    "native_input_types": ["LATENT", "VAE", "STRING", "COMBO", "COMBO", "INT", "IMAGE"],
+    "native_output_names": ["latent"],
+    "native_output_types": ["LATENT"],
+}
+
 # These are compiler-owned operations, not provider patches. The footprint
 # describes managed ComfyUI patch surfaces only; H3 remains the sole mask writer.
 LIMITS["place"]["node_requirements"].extend([
@@ -349,6 +389,11 @@ def describe_capabilities(snapshot: Any = None) -> dict[str, Any]:
                 {'id': provider['id'], 'api': provider['api'], 'provenance': provider['provenance']})
     if actions:
         rows['preprocessing_actions'] = actions
+    operations = snapshot.as_dict().get('operations')
+    if operations:
+        # Authored values: the request field that carries them and, per operation, the
+        # value schema and the admitted choices a client may pin by provider and digest.
+        rows['reference_controls'] = {'request_field': 'controls', 'operations': operations}
     return rows
 
 
@@ -735,12 +780,12 @@ def generation_timing(duration: Fraction | int | float) -> dict[str, Any]:
 
 
 def still_chunk(frame: int) -> list[int]:
-    """Return the complete H3 1,4,4,4,4 time chunk containing a frame."""
-    if type(frame) is not int or frame < 0:
-        raise ValueError("a still frame must be a non-negative integer")
-    cycle, offset = divmod(frame, 17)
-    first = cycle * 17 if offset == 0 else cycle * 17 + 1 + (offset - 1) // 4 * 4
-    return [first, first + (1 if offset == 0 else 4)]
+    """Return the complete H3 1,4,4,4,4 time chunk containing a frame.
+
+    The canonical group arithmetic has one home in ``h3.timing``; this name is
+    the still-placement view of it, so a chunk and a latent cell never disagree.
+    """
+    return list(temporal_group_span(frame))
 
 
 def still_frame_mask(stills: list[Mapping[str, Any]], *, raw_frames: int) -> list[float]:
@@ -815,6 +860,7 @@ class GenerationInputs:
     contribution_snapshot: Mapping[str, Any] | None = None
     socket_assembly: Mapping[str, Any] | None = None
     guides: tuple[Mapping[str, Any], ...] = ()
+    controls: tuple[Mapping[str, Any], ...] = ()
 
 
 
@@ -1012,6 +1058,21 @@ def _ordered_socket_providers(document: Mapping[str, Any]) -> list[Mapping[str, 
     return result
 
 
+def _validate_pair_targets(label: str, pair: Mapping[str, Any], branches: tuple[Mapping[str, Any], ...]) -> None:
+    """A pair joins exactly the job's two Omni branches, each named by one declared id."""
+    ids = [row.get('id', f'branch-{index}') for index, row in enumerate(branches)]
+    for role in ('a', 'b'):
+        if ids.count(pair[role]) != 1:
+            raise ValueError(f"{label}: pair {role.upper()} target {pair[role]!r} is absent or ambiguous")
+    if len(ids) != 2:
+        raise ValueError(f"{label}: a pair join replaces the default join of exactly two branches, "
+                         f"not {len(ids)}")
+    for row in branches:
+        if row['encoder'] != 'Omni':
+            raise ValueError(f"{label}: branch {row.get('id')} encoder {row['encoder']!r} has no "
+                             f"reference slots to blend; use Omni")
+
+
 def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
                             frame_map: tuple[int, ...], arrangement: str,
                             kept_frames: tuple[int, ...] = (),
@@ -1068,6 +1129,8 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
         for record in fields.get('lowerings', ()):
             if record.get('branch') is not None and record['branch'] not in branch_ids:
                 raise ValueError(f"{owner}.{record['id']}: selected branch is absent")
+            if record['socket'] == 'conditioning_pair':
+                _validate_pair_targets(f"{owner}.{record['id']}", record['pair'], branches)
             if record['socket'] == 'loop':
                 validate_loop_time_map(fields['loop'], frame_map=frame_map,
                     arrangement=arrangement, path=f'{owner}.{record["id"]}')
@@ -1100,6 +1163,10 @@ def prepare_socket_assembly(snapshot: Any, job: Mapping[str, Any], *,
             lowerings.append({**record, 'provider': owner,
                 'node_id': f"socket_{owner.replace('_', '__').replace('.', '_')}_{record['id']}",
                 'inputs': resolved, 'ports': dict(fields['ports'])})
+            if record['socket'] == 'conditioning_pair':
+                assembly['pair'] = {'provider': owner, 'lowering': record['id'], 'a': record['pair']['a'],
+                                    'b': record['pair']['b'], 'node_id': lowerings[-1]['node_id'],
+                                    'output': record['output'], 'report': record.get('report')}
         for claim in fields.get('mask_claims', ()):
             if claim['during'] not in parameters:
                 raise ValueError(f"{owner}: missing mask time parameter {claim['during']}")
@@ -1121,7 +1188,8 @@ def _apply_socket_lowerings(assembly: Mapping[str, Any], socket: str, values: Ma
     from vibecomfy.templates import node
 
     result = dict(values)
-    output_key = {'conditioning': 'conditioning', 'sampler_wrap': 'sampler', 'loop': 'latent'}.get(socket, socket)
+    output_key = {'conditioning': 'conditioning', 'conditioning_pair': 'conditioning',
+                  'sampler_wrap': 'sampler', 'loop': 'latent'}.get(socket, socket)
     for row in assembly.get('lowerings', ()):
         if (row['socket'] != socket or row.get('anchor') != anchor or row.get('stage') != stage
                 or row.get('branch') is not None and row['branch'] != branch):
@@ -1160,16 +1228,109 @@ def _apply_socket_lowerings(assembly: Mapping[str, Any], socket: str, values: Ma
     return result
 
 
-def _socket_mask_values(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
-    """Share the provider multipliers between emitted masks and their evidence."""
+def _socket_mask_claims(assembly: Mapping[str, Any], stream: str, *,
+                        frames: int) -> list[tuple[int, int, float]] | None:
+    """Resolve one stream's restrictive claims against the sampled run.
+
+    No claim ever grants permission: an unclaimed frame stays one, and a claim can
+    only lower the frames it covers. Claims covering one frame combine by ``min``
+    (the most restrictive holds), never by multiplying.
+    """
     claims = [claim for claim in assembly.get('mask_claims', ()) if claim['stream'] == stream]
     if not claims:
         return None
-    values = [1.0] * frames
+    spans = []
     for claim in claims:
-        for index in range(*claim['interval']):
-            values[index] *= claim['strength']
+        start, end = claim['interval']
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= frames:
+            raise ValueError(
+                f"provider mask claim on {stream} covers frames [{start}, {end}) outside the "
+                f"sampled run of {frames} frames")
+        spans.append((start, end, float(claim['strength'])))
+    return spans
+
+
+def _socket_mask_cells(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
+    """Project one stream's restrictive claims onto the grid its consumer applies.
+
+    Video claims pool to each canonical ``1,4,4,4,4`` temporal latent cell by
+    ``min``, so the paired ``MiniMaxH3SetAVNoiseMask`` receives ``Tv`` uniform
+    planes instead of the ``R`` sampled frames it would resample into their
+    neighbours. The audio stream has its own 40 Hz tick grid and no temporal
+    reducer here, so it keeps one restriction per frame.
+    """
+    spans = _socket_mask_claims(assembly, stream, frames=frames)
+    if spans is None:
+        return None
+    if stream == 'video':
+        from h3.masks import project_latent_grid
+
+        # H3 owns the whole run here; the claims restrict it and never grant it.
+        return list(project_latent_grid(frames=frames, grants=[(0, frames, 1.0)], holds=spans).cells)
+    values = [1.0] * frames
+    for start, end, strength in spans:
+        for index in range(start, end):
+            values[index] = min(values[index], strength)
     return values
+
+
+def _socket_mask_tick_values(assembly: Mapping[str, Any], *, frames: int, ticks: int) -> list[float] | None:
+    """Round frame-level audio claims onto the native 40 Hz tick grid.
+
+    The compiler transports the audio mask on the model's own tick grid
+    (``Ta = round(frames * 40 / 24)``, 1,200 samples at 48 kHz per tick), so a
+    claim over ``[start, end)`` sampled frames covers samples
+    ``[start * 2000, end * 2000)`` and therefore every tick that range touches at
+    all: rounding is toward protection, so a partly covered tick is held. Claims
+    combine by ``min``, never by multiplying.
+    """
+    spans = _socket_mask_claims(assembly, 'audio', frames=frames)
+    if spans is None:
+        return None
+    values = [1.0] * ticks
+    for start, end, strength in spans:
+        first = start * H3_AUDIO_SAMPLES_PER_FRAME // H3_AUDIO_SAMPLES_PER_TICK
+        last = min(-(-end * H3_AUDIO_SAMPLES_PER_FRAME // H3_AUDIO_SAMPLES_PER_TICK), ticks)
+        for index in range(first, last):
+            values[index] = min(values[index], strength)
+    return values
+
+
+def _socket_mask_values(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
+    """Return the per-frame restriction raster a V2V ``source_mask`` receives.
+
+    The pooled cell is broadcast back across its own frames, so the kept
+    ``mask_temporal_reduce="max"`` reducer is an exact identity on the emitted
+    raster and a granted neighbour, or a grant maximum of its own, can never
+    reopen a frame a claim holds.
+    """
+    cells = _socket_mask_cells(assembly, stream, frames=frames)
+    if cells is None or stream != 'video':
+        return cells
+    from h3.masks import broadcast_latent_cells
+
+    return broadcast_latent_cells(cells, frames=frames)
+
+
+def _mask_planes(values: list[float], *, width: int, height: int, ident: str):
+    """Chain one uniform float plane per value into the single ``ident`` MASK."""
+    from itertools import groupby
+
+    from vibecomfy.nodes.core import ImageBatch, MaskToImage, RepeatImageBatch, SolidMask
+    from vibecomfy.templates import node
+
+    combined = None
+    for index, (value, run) in enumerate(groupby(values)):
+        count = sum(1 for _ in run)
+        plane = f'{ident}_{index}'
+        mask = SolidMask(value=value, width=width, height=height, _id=plane)
+        image = MaskToImage(mask=mask.out('MASK'), _id=f'{plane}_image').out('IMAGE')
+        if count > 1:
+            image = RepeatImageBatch(image=image, amount=count, _id=f'{plane}_repeat').out('IMAGE')
+        combined = image if combined is None else ImageBatch(
+            image1=combined, image2=image, _id=f'{plane}_join').out('IMAGE')
+    return node('ImageToMask', _outputs=('MASK',), image=combined,
+                channel='red', _id=ident).out('MASK')
 
 
 def _socket_mask(assembly: Mapping[str, Any], stream: str, *, frames: int,
@@ -1179,26 +1340,32 @@ def _socket_mask(assembly: Mapping[str, Any], stream: str, *, frames: int,
     These are compiler-owned core nodes, not a provider mask writer. Float
     masks stay in the graph instead of passing through an 8-bit image file.
     """
-    from itertools import groupby
-
-    from vibecomfy.nodes.core import ImageBatch, MaskToImage, RepeatImageBatch, SolidMask
-    from vibecomfy.templates import node
-
     values = _socket_mask_values(assembly, stream, frames=frames)
     if values is None:
         return None
-    combined = None
-    for index, (value, run) in enumerate(groupby(values)):
-        count = sum(1 for _ in run)
-        ident = f'socket_mask_{stream}_{index}'
-        mask = SolidMask(value=value, width=width, height=height, _id=ident)
-        image = MaskToImage(mask=mask.out('MASK'), _id=f'{ident}_image').out('IMAGE')
-        if count > 1:
-            image = RepeatImageBatch(image=image, amount=count, _id=f'{ident}_repeat').out('IMAGE')
-        combined = image if combined is None else ImageBatch(
-            image1=combined, image2=image, _id=f'{ident}_join').out('IMAGE')
-    return node('ImageToMask', _outputs=('MASK',), image=combined,
-                channel='red', _id=f'socket_mask_{stream}').out('MASK')
+    return _mask_planes(values, width=width, height=height, ident=f'socket_mask_{stream}')
+
+
+def _socket_latent_mask(assembly: Mapping[str, Any], *, frames: int, canvas: Mapping[str, Any]):
+    """Build the paired setter's video mask: one uniform plane per latent cell.
+
+    ``MiniMaxH3SetAVNoiseMask`` resizes the mask it is given onto the latent grid
+    by trilinear interpolation, so the ``R`` sampled frames let one restricted
+    frame bleed into its neighbours (a hold on frame 17 of a 22-frame run arrives
+    as ``3/14``, not zero). ``Tv`` uniform planes at the pinned 16x16
+    pixels-per-latent-cell grid are already that node's own grid, so the resize
+    has nothing left to interpolate and the restriction arrives exactly.
+    """
+    values = _socket_mask_cells(assembly, 'video', frames=frames)
+    if values is None:
+        return None
+    width, height = int(canvas['width']), int(canvas['height'])
+    if width % H3_LATENT_PIXEL_POOL or height % H3_LATENT_PIXEL_POOL:
+        raise ValueError(
+            f"canvas {width}x{height} is not a whole number of "
+            f"{H3_LATENT_PIXEL_POOL}x{H3_LATENT_PIXEL_POOL} latent cells")
+    return _mask_planes(values, width=width // H3_LATENT_PIXEL_POOL,
+                        height=height // H3_LATENT_PIXEL_POOL, ident='socket_mask_video')
 
 
 def guide_crop(modality: str, frame: int, source_range: list[int], delivered_frames: int,
@@ -1518,6 +1685,72 @@ class _PrefixContext:
     source: Mapping[str, Any]
     timing: ContinuationTiming
     guide_clocks: tuple[Mapping[str, Any], ...]
+    anchors: tuple[Mapping[str, Any], ...] = ()
+
+    @property
+    def node_classes(self) -> list[str]:
+        return ["MiniMaxH3CustomKeyframesMasked"] if self.anchors else []
+
+
+def _prefix_anchor_rows(stills: list[Mapping[str, Any]], *, origin: int, context_frames: int,
+                        raw_frames: int) -> list[Mapping[str, Any]]:
+    """Place each suffix still's exact hold on the sampled origin's own clock.
+
+    Delivered frames are measured against the delivered canvas; the sampled
+    graph only knows the relinked segment, so every anchor moves by ``origin``.
+    An anchor inside the preserved context is already protected upstream, which
+    the donor node refuses as two owners of one token.
+    """
+    rows = []
+    for row in stills:
+        still = row["still"]
+        local = still["requested_frame"] - origin
+        if local < context_frames or local >= raw_frames:
+            raise ValueError(f"{still['id']}: sampled frame {local} is outside the generated suffix "
+                             f"[{context_frames}, {raw_frames}); the prefix already owns it exactly")
+        rows.append({"occurrence": row["occurrence"], "id": still["id"], "binding": f"still_{row['occurrence']}",
+                     "delivered_frame": still["requested_frame"], "sampled_frame": local,
+                     "delivered_hold": list(still["delivered_hold"]),
+                     "sampled_chunk": [value - origin for value in still["snapped_chunk"]]})
+    return sorted(rows, key=lambda row: row["sampled_frame"])
+
+
+def _backed_still_latent(wf, context: _PrefixContext, inputs, latent, video_vae):
+    """Write every suffix still into its own sampled latent step, masked exactly.
+
+    The donor node is pinned at 361624fb: it encodes each still and overwrites
+    the complete H3 latent step that contains it, then zeroes that step in the
+    video noise mask and leaves the audio stream untouched (Plan 157 LM-4, F2).
+    """
+    from vibecomfy.nodes.core import LoadImage
+    from vibecomfy.templates import node
+
+    positions = [row["sampled_frame"] for row in context.anchors]
+    current = latent
+    for row in context.anchors:
+        loader = LoadImage(image="", _id=row["binding"])
+        wf.register_input(row["binding"], row["binding"], "image", "", type="CHOICE", default="",
+                          required=True, media_semantics="image")
+        current = node("MiniMaxH3CustomKeyframesMasked", _id=f"still_anchor_{row['occurrence']}",
+            _outputs=("latent",),
+            _native_ports=H3_BACKED_KEYFRAMES_PORTS,
+            latent=current, vae=video_vae,
+            keyframe_state=json.dumps({"count": 1, "positions": [row["sampled_frame"]]},
+                                      sort_keys=True, separators=(",", ":")),
+            indexing="0-based", crop="disabled",
+            keyframe_position_1=row["sampled_frame"], keyframe_image_1=loader.out("IMAGE")).out("latent")
+    assert positions == sorted(positions)
+    return current
+
+def is_backed_suffix_still(row: Mapping[str, Any]) -> bool:
+    """A timeline still whose chunk hold is an exact owner inside a generated suffix.
+
+    These are the only additional picture owners a preserved prefix can share
+    its context with: the donor's backed keyframes writer relinks each still's
+    latent step, so the still never becomes a second source (Plan 157 LM-4).
+    """
+    return (row.get("stream") == "video" and row.get("modality") == "image"
+            and (row.get("still") or {}).get("hold") == "chunk")
 
 
 def build_prefix_continuation_workflow(inputs: GenerationInputs):
@@ -1535,10 +1768,16 @@ def build_prefix_continuation_workflow(inputs: GenerationInputs):
         raise ValueError("prefix continuation requires one video prefix at frame 0")
     name = prefix.get("id", prefix["occurrence"])
     others = [row for row in inputs.placed if row.get("occurrence") != prefix["occurrence"]]
-    if others:
-        other = others[0].get("id", others[0]["occurrence"])
+    # A timeline still with a chunk hold is an exact owner *inside* the generated
+    # suffix: the donor's backed keyframes writer relinks that latent step to the
+    # still, so the suffix is preserved rather than refused (Plan 157 LM-4).
+    anchors = [row for row in others if is_backed_suffix_still(row)]
+    refused = [row for row in others if row not in anchors]
+    if refused:
+        other = refused[0].get("id", refused[0]["occurrence"])
         raise ValueError(f"{other} and prefix {name}: exact placements cannot share this context; use two jobs")
-    if len(video) != 1:
+    owners = [row for row in video if row.get("modality") == "video"]
+    if len(owners) != 1:
         raise ValueError(f"{name}: prefix continuation requires one picture owner")
     if prefix.get("source_offset") != 0:
         raise ValueError(f"{name}: source trim must start at the prefix origin; use an explicit timeline placement")
@@ -1592,7 +1831,10 @@ def build_prefix_continuation_workflow(inputs: GenerationInputs):
                                                 "denominator": audio_position.denominator}})
     return build_generation_workflow(
         replace(inputs, canvas={**inputs.canvas, "frames": timing.raw_extension_frames}, guides=tuple(guides)),
-        _source_context=_PrefixContext(prefix, timing, tuple(clocks)),
+        _source_context=_PrefixContext(
+            prefix, timing, tuple(clocks),
+            tuple(_prefix_anchor_rows(anchors, origin=origin, context_frames=timing.context_frames,
+                                      raw_frames=timing.raw_extension_frames))),
     )
 
 
@@ -1724,6 +1966,36 @@ def _bind_insert_inputs(state):
     state["inputs"] = replace(state["inputs"], canvas=job["canvas"], placed=placed, grants=tuple(job["grants"]))
     _insert_context_plan(state["inputs"])
     state["placement_builder"] = build_insert_workflow
+
+
+def backed_still_binding(occurrence: str) -> str:
+    """The managed run binding that carries one backed suffix still's image."""
+    return f"still_{occurrence}"
+
+
+def _bind_prefix_inputs(state) -> None:
+    """Bind the measured prefix source and every backed suffix still beside it.
+
+    The prefix stays the one picture source; each still is a managed input the
+    donor's backed writer installs on its own latent step (Plan 157 LM-4).
+    """
+    job = state["job"]
+    media = state["request"].value["media"]
+    prefix = next(row for row in job["placed"]
+                  if row["stream"] == "video" and row.get("modality") == "video")
+    item = next(row for row in media if row["occurrence_id"] == prefix["occurrence"])
+    state["paths"]["source_video"] = state["assets"][item["asset"]]
+    placed = []
+    for row in job["placed"]:
+        if row["occurrence"] == prefix["occurrence"]:
+            placed.append({**row, "input_binding": "source_video", "frame_count": prefix["interval"][1]})
+        elif is_backed_suffix_still(row):
+            still = next(item for item in media if item["occurrence_id"] == row.get("occurrence"))
+            state["paths"][backed_still_binding(row["occurrence"])] = state["assets"][still["asset"]]
+            placed.append(dict(row))
+        else:
+            placed.append(dict(row))
+    state["inputs"] = replace(state["inputs"], placed=tuple(placed), grants=tuple(job["grants"]))
 
 
 def _insert_checked_audio(waveform, *, frames: int, rate: int, ident: str, grid_samples: int | None = None):
@@ -1974,6 +2246,7 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
                  "commit": motion.revision,
                  "classes": ["MiniMaxH3AudioVAECompatibility"]
                             + (["MiniMaxH3ExistingVideoMaskedContext", "MiniMaxH3AssembleExtension"] if _source_context else [])
+                            + (list(_source_context.node_classes) if _source_context is not None else [])
                             + (list(_placement_context.node_classes) if _placement_context is not None else [])
                             + (["H3V2VGranularFractionalDenoise"] if masked_edit else [])
                             + (["MiniMaxH3SetAVNoiseMask"] if masked_edit and masked_edit.get("audio_mask_binding") else [])},
@@ -1993,6 +2266,7 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
             "delivered_frames": timing.requested_output_frames, "discarded_capacity_frames": timing.trim_tail_frames,
             "frame_map": list(range(origin, origin + timing.raw_extension_frames)),
             "guides": list(_source_context.guide_clocks),
+            "anchors": [dict(row) for row in _source_context.anchors],
             "delivery": "composition restores source pixels and PCM after model-output mux",
         }
     if _placement_context is not None:
@@ -2115,10 +2389,21 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
             positives = [_apply_socket_lowerings(sockets, 'conditioning', {'conditioning': target.out('positive')},
                 stage='per_branch', branch=branch.get('id', f'branch-{index}'))['conditioning']
                 for index, (branch, target) in enumerate(zip(branches, targets, strict=True))]
-            positive = positives[0]
-            for index, next_positive in enumerate(positives[1:], 1):
-                positive = ConditioningCombine(conditioning_1=positive,
-                    conditioning_2=next_positive, _id=f"branch_join_{index}").out("CONDITIONING")
+            if "pair" in sockets:
+                # The admitted reducer replaces the default join; it reads the two
+                # per-branch handles and guides read only its one output.
+                by_branch = {branch.get("id", f"branch-{index}"): value
+                             for index, (branch, value) in enumerate(zip(branches, positives, strict=True))}
+                pair = sockets["pair"]
+                handles = {"conditioning_a": by_branch[pair["a"]], "conditioning_b": by_branch[pair["b"]]}
+                if handles["conditioning_a"] == handles["conditioning_b"]:
+                    raise ValueError("pair join: both roles resolve to one handle; the control would be ineffective")
+                positive = _apply_socket_lowerings(sockets, "conditioning_pair", handles)["conditioning"]
+            else:
+                positive = positives[0]
+                for index, next_positive in enumerate(positives[1:], 1):
+                    positive = ConditioningCombine(conditioning_1=positive,
+                        conditioning_2=next_positive, _id=f"branch_join_{index}").out("CONDITIONING")
             positive = _apply_socket_lowerings(sockets, 'conditioning', {'conditioning': positive}, stage='post_join')['conditioning']
             return {"target": targets[0], "positive": positive, "references": refs}
 
@@ -2135,6 +2420,9 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
             if _source_context is not None:
                 context = _existing_video_context(wf, _source_context, inputs, sampling_latent,
                                                   video_vae.out("VAE"), audio.out("audio_vae"))
+                if _source_context.anchors:
+                    context["sampling_latent"] = _backed_still_latent(
+                        wf, _source_context, inputs, context["sampling_latent"], video_vae.out("VAE"))
                 return {**context, "sampling_model": sampling_model, "video_vae": video_vae, "audio": audio}
             if masked_edit:
                 from vibecomfy.nodes.core import LoadImageMask
@@ -2220,16 +2508,24 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
                 sampling_latent = v2v.out("LATENT")
                 if masked_edit.get("audio_mask_binding"):
                     ident = masked_edit["audio_mask_binding"]
+                    # The compiler transports the audio mask on the model's own
+                    # 40 Hz tick grid, so the loader reproduces exactly ``Ta``
+                    # planes and the paired setter's resize has nothing left to
+                    # interpolate (Plan 157 LM-3, F8).
+                    ticks = audio_tick_count(frames)
                     audio_mask_loader = VHS_LoadVideoFFmpeg(
-                        custom_height=0, custom_width=0, force_rate=24, format="AnimateDiff",
-                        frame_load_cap=frames, start_time=0.0, video="",
+                        custom_height=0, custom_width=0, force_rate=H3_AUDIO_TICK_HZ, format="AnimateDiff",
+                        frame_load_cap=ticks, start_time=0.0, video="",
                         videopreview={"hidden": False, "paused": False, "params": {}, "muted": False}, _id=ident)
                     wf.register_input(ident, ident, "video", "", type="CHOICE", default="", required=True, media_semantics="video")
                     red = node("ImageToMask", _outputs=("MASK",), image=audio_mask_loader.out("IMAGE"), channel="red")
                     scalar = CropMask(mask=red.out("MASK"), x=0, y=0, width=1, height=1)
                     audio_mask = scalar.out('MASK')
-                    audio_claims = _socket_mask(sockets, 'audio', frames=frames, width=1, height=1)
-                    if audio_claims is not None:
+                    # Provider restrictions share the transport's tick grid, so
+                    # the multiply has two operands of the same length.
+                    claims = _socket_mask_tick_values(sockets, frames=frames, ticks=ticks)
+                    if claims is not None:
+                        audio_claims = _mask_planes(claims, width=1, height=1, ident='socket_mask_audio')
                         audio_mask = MaskComposite(destination=audio_claims, source=audio_mask,
                             x=0, y=0, operation='multiply', _id='socket_mask_audio_restrict').out('MASK')
                     av_mask = node("MiniMaxH3SetAVNoiseMask", _id="audio_time_mask_apply", _outputs=("latent",),
@@ -2239,10 +2535,10 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
                                    latent=v2v.out("LATENT"), audio_mask=audio_mask)
                     sampling_latent = av_mask.out("latent")
             elif sockets.get('mask_claims'):
-                masks = {f'{stream}_mask': mask for stream in ('video', 'audio')
-                         if (mask := _socket_mask(sockets, stream, frames=frames,
-                             width=inputs.canvas['width'] if stream == 'video' else 1,
-                             height=inputs.canvas['height'] if stream == 'video' else 1)) is not None}
+                video_mask = _socket_latent_mask(sockets, frames=frames, canvas=inputs.canvas)
+                audio_mask = _socket_mask(sockets, 'audio', frames=frames, width=1, height=1)
+                masks = {f'{stream}_mask': mask for stream, mask in
+                         (('video', video_mask), ('audio', audio_mask)) if mask is not None}
                 sampling_latent = node('MiniMaxH3SetAVNoiseMask', _id='socket_mask_apply', _outputs=('latent',),
                     _native_ports={'native_input_names': ['latent', *masks],
                                    'native_input_types': ['LATENT', *['MASK' for _ in masks]],

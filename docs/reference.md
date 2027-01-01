@@ -44,6 +44,19 @@ the route. White permits change. When several regions need incompatible
 references, intervals or seeds, make separate passes. Fixed replacement audio
 must have the same duration as its output edit. Check each pass and its sound.
 
+A mask is projected once onto the grid the pinned consumers sample: video
+restrictions pool per canonical `1,4,4,4,4` latent cell, the paired setter
+receives one uniform plane per cell at 16x16 pixels per latent, and audio keeps
+one value per native 40 Hz tick. Pooling is conservative - a restriction on any
+frame of a cell caps the whole cell, and a grant never reopens a held cell - so a
+short region can protect more than the frames it was drawn on. The dry run's
+`reference_view.latent_delivery` lists the sampled frames, latent and tick
+counts, the holds and the protected and restricted steps; a recorded transport or
+anchor whose length disagrees with its own run is refused rather than published.
+Exact delivery is verified against the composed file: the preserved prefix and
+each still hold are compared with their own source bytes, and the remaining
+frames are the generated output.
+
 The H3 orchestrator prepares, compiles, validates, executes, composes and
 verifies a request. Do not submit a second hand-written workflow for it. Resume
 an interrupted operation with the same inputs and output directory and

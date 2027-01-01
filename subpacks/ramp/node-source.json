@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/WASasquatch/ramp-comfyui.git",
+  "commit": "bdb2ecc7779f5d8cd84736ec48c122331fd02189",
+  "license": "MIT",
+  "license_url": "https://github.com/WASasquatch/ramp-comfyui/blob/bdb2ecc7779f5d8cd84736ec48c122331fd02189/LICENSE",
+  "engine": {
+    "comfyui": "6bfaacc67c2103481e5f0c84d75257cd0581d86a",
+    "comfy_kitchen": "0.2.35",
+    "comfy_aimdo": "0.5.5",
+    "frame_per_token": [1, 4, 4, 4, 4]
+  },
+  "object_info": {
+    "pack_slug": "ramp-comfyui",
+    "git_commit": "bdb2ecc7779f5d8cd84736ec48c122331fd02189",
+    "classes": ["WASRampReference", "WASApplyRamp"]
+  }
+}

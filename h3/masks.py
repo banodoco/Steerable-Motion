@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping, Sequence
 
 from generation.request import H3Request
+from h3.timing import is_h3_run, latent_frame_count, temporal_group_index, temporal_groups
 
 
 class MaskScheduleError(ValueError):
@@ -58,6 +60,104 @@ def interval_difference(interval: Iterable[float], covered: Iterable[Iterable[fl
     if cursor < end:
         result.append([cursor, end])
     return result
+
+
+@dataclass(frozen=True)
+class LatentGridProjection:
+    """One model-owned projection of creator intent onto the H3 video-latent grid.
+
+    ``cells`` carries one combined value per video latent (``Tv = 2 + 5k``) and
+    ``raster`` broadcasts each cell across the frames of its canonical group, so
+    the kept V2V ``mask_temporal_reduce="max"`` reducer is an exact identity on
+    the projected raster.
+    """
+
+    frames: int
+    latents: int
+    groups: tuple[tuple[int, int], ...]
+    cells: tuple[float, ...]
+    raster: tuple[float, ...]
+
+
+def _span_values(spans: Iterable[Iterable[Any]], *, frames: int, origin: int,
+                 default: float, combine: Any, path: str) -> list[float]:
+    """Rasterize half-open global spans over the delivered local frames."""
+
+    values = [default] * frames
+    for index, span in enumerate(spans):
+        try:
+            start, end, strength = span
+        except (TypeError, ValueError) as exc:
+            raise MaskScheduleError(f"{path}[{index}] must be a (start, end, value) triple") from exc
+        if type(start) is not int or type(end) is not int or end <= start:
+            raise MaskScheduleError(f"{path}[{index}] must be a positive half-open frame span")
+        weight = float(strength)
+        if not 0.0 <= weight <= 1.0:
+            raise MaskScheduleError(f"{path}[{index}] strength must be between zero and one")
+        for frame in range(max(start - origin, 0), min(end - origin, frames)):
+            values[frame] = combine(values[frame], weight)
+    return values
+
+
+def broadcast_latent_cells(cells: Sequence[Any], *, frames: int) -> list[Any]:
+    """Broadcast one value per latent cell across the frames of its canonical group.
+
+    The payload is opaque: a scalar permission and an already spatially
+    prepooled ``[Hv, Wv]`` plane both project to ``[R, Hv, Wv]`` without
+    touching the spatial axis.
+    """
+
+    if not is_h3_run(frames):
+        raise MaskScheduleError(f"latent grid requires a native H3 run (5 + 17k frames); received {frames!r}")
+    expected = latent_frame_count(frames)
+    if len(cells) != expected:
+        raise MaskScheduleError(f"latent grid needs {expected} cells for {frames} frames; received {len(cells)}")
+    return [cells[temporal_group_index(frame)] for frame in range(frames)]
+
+
+def project_latent_grid(*, frames: int, grants: Iterable[Iterable[Any]] = (),
+                        holds: Iterable[Iterable[Any]] = (), origin: int = 0,
+                        delivered: int | None = None) -> LatentGridProjection:
+    """Project creator grants and holds onto the canonical H3 video-latent grid.
+
+    White means generate. Grants pool to each latent cell by ``max`` and holds
+    pool to each latent cell by ``min``; the two classes are pooled separately
+    before the restriction caps the grant, so an unrestricted neighbour inside a
+    four-frame group can never reopen a partial hold and two overlapping ``0.5``
+    holds stay ``0.5`` rather than ``0.25``. Every pooled cell value is then
+    broadcast back across its group, which makes the kept ``max`` temporal
+    reducer an identity on the projected raster.
+
+    ``frames`` is the sampled native run ``R``, ``origin`` is the global frame of
+    local sampled frame zero, and ``delivered`` is the exclusive global end of
+    the delivered canvas, defaulting to the whole run. Padding beyond
+    ``delivered`` is never pooled, and a group wholly inside it stays protected.
+    """
+
+    if not is_h3_run(frames):
+        raise MaskScheduleError(f"latent grid requires a native H3 run (5 + 17k frames); received {frames!r}")
+    if type(origin) is not int or origin < 0:
+        raise MaskScheduleError("the sampled origin must be a non-negative integer")
+    end = origin + frames if delivered is None else delivered
+    if type(end) is not int or not origin < end <= origin + frames:
+        raise MaskScheduleError(
+            f"the delivered canvas must end inside the sampled run ({origin}, {origin + frames}]; "
+            f"received {delivered!r}")
+    groups = tuple(temporal_groups(frames))
+    delivered_frames = end - origin
+    grant_values = _span_values(grants, frames=delivered_frames, origin=origin, default=0.0,
+                                combine=max, path="grants")
+    hold_values = _span_values(holds, frames=delivered_frames, origin=origin, default=1.0,
+                               combine=min, path="holds")
+    cells: list[float] = []
+    for start, stop in groups:
+        last = min(stop, delivered_frames)
+        if start >= last:
+            cells.append(0.0)
+            continue
+        cells.append(min(max(grant_values[start:last]), min(hold_values[start:last])))
+    return LatentGridProjection(frames=frames, latents=len(groups), groups=groups, cells=tuple(cells),
+                                raster=tuple(broadcast_latent_cells(cells, frames=frames)))
 
 
 def _area_key(area: Mapping[str, Any]) -> str:
@@ -200,8 +300,11 @@ def build_mask_schedule(request: H3Request) -> dict[str, Any]:
 
 
 __all__ = [
+    "LatentGridProjection",
     "MaskScheduleError",
+    "broadcast_latent_cells",
     "build_mask_schedule",
     "interval_difference",
     "merge_intervals",
+    "project_latent_grid",
 ]

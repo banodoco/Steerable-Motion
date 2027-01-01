@@ -13,8 +13,8 @@ digests are compared unmasked. No donor graph behavior is changed.
 Hosted proof is outstanding: this repository has no ``focused-proof.yml``
 workflow yet, so this file is the local focused proof only.
 """
-from __future__ import annotations
-
+# Other suites load this fixture by path without registering it in sys.modules.
+# HostHookResult needs concrete annotations when dataclasses examines the fields.
 import ast
 import hashlib
 import importlib.util
@@ -27,7 +27,7 @@ import tempfile
 import unittest
 import zipfile
 from collections import namedtuple
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,8 +40,11 @@ from PIL import Image  # noqa: E402
 
 DONOR_SCHEMAS = {
     "schemas/request.v1.json": "bfe29da1691178d78d3c7b6664909fdc7fa707ab1db6acca7e946bd0620b053b",
-    "schemas/request.v2.json": "c97329520920eb0ea2bc2cb19c349b074efd92c06e8ebad531076453bd5d9f53",
+    # SM-5 adds the authored ``controls`` array; the donor bytes were c973295209...
+    "schemas/request.v2.json": "e787f14d95c527ddfc6362708b0c1bae5ee4afb4b2e3d0874ea7af4162015ff2",
 }
+#: The donor v2 schema as canonical JSON, once SM-5's ``controls`` additions are removed.
+DONOR_V2_CANONICAL = "4f87c8fd26aa51c6f8689e8bae834e100f475a904253a57b6e8b0c2c7803fc92"
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 MEMBER_RE = re.compile(r"assets/[0-9a-f]{16}-")
 BASENAME_SHA_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{16}(?=-)")
@@ -187,6 +190,11 @@ def make_facts():
     )
 
 
+def replace_facts(facts, **updates):
+    """A copy of the injected-facts double with fields added or replaced."""
+    return SimpleNamespace(**{**vars(facts), **updates})
+
+
 def class_inventory(graph):
     return sorted({row["class_type"] for row in graph.values()})
 
@@ -229,6 +237,12 @@ class PackDeclarationTests(unittest.TestCase):
         for rel, digest in DONOR_SCHEMAS.items():
             actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
             self.assertEqual(actual, digest, rel)
+
+    def test_v2_schema_differs_from_donor_only_by_the_authored_controls(self):
+        schema = json.loads((ROOT / "schemas/request.v2.json").read_text(encoding="utf-8"))
+        del schema["properties"]["controls"], schema["$defs"]["control"]
+        canonical = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(), DONOR_V2_CANONICAL)
 
     def test_profiles_carry_new_identity(self):
         v2 = (ROOT / "workflows" / "profiles" / "native-v2.yaml").read_text(encoding="utf-8")
@@ -590,15 +604,27 @@ class GraphParityTests(unittest.TestCase):
             "settings": {"turbo": {"enabled": False}},
         }, {"first_image": self.assets["first-still.png"], "last_image": self.assets["last-still.png"]})
         self.assertNotIn("MiniMaxH3AddGuide", {r["class_type"] for r in graph.values()})
+        # F4 superseded by Plan 157 LM-3. The exact-still audio transport is the
+        # model's own 40 Hz tick grid: 73 sampled frames carry
+        # ``Ta = round(73 * 40 / 24) = 122`` ticks, so the loader reproduces that
+        # many planes and the paired setter has nothing left to resample.
+        self.assertEqual({key: graph["audio_time_mask"]["inputs"][key]
+                          for key in ("force_rate", "frame_load_cap")},
+                         {"force_rate": 40, "frame_load_cap": 122})
 
     def test_still_frame_hold(self):
-        self._standard("still_frame_hold", {
+        graph = self._standard("still_frame_hold", {
             "version": 2, "duration": 1, "prompt": "Hold one exact frame.",
             "output": {"size": [64, 64]},
             "media": [{"id": "key", "asset": "keyframe_image", "role": "timeline", "modality": "image",
                        "at": {"frame": 10}, "hold": "frame"}],
             "settings": {"turbo": {"enabled": False}},
         }, {"keyframe_image": self.assets["portrait.png"]})
+        # F4 superseded by Plan 157 LM-3: 39 sampled frames carry
+        # ``Ta = round(39 * 40 / 24) = 65`` ticks on the same native grid.
+        self.assertEqual({key: graph["audio_time_mask"]["inputs"][key]
+                          for key in ("force_rate", "frame_load_cap")},
+                         {"force_rate": 40, "frame_load_cap": 65})
 
     def test_native_edit(self):
         graph = self._standard("native_edit", {
@@ -685,8 +711,20 @@ class GraphParityTests(unittest.TestCase):
             "mask_claims_receipt": result.get("socket_assembly", {}).get("mask_claims"),
         }, prepared)
         self.assertEqual(graph["socket_mask_apply"]["class_type"], "MiniMaxH3SetAVNoiseMask")
+        # F4 superseded by Plan 157 LM-2. The fixture claims frames [2, 10) at 0.25
+        # and [6, 14) at 0.5 of a 39-frame run. Claims now combine by ``min``, never
+        # by multiplying (so frames 10-13 stay 0.25, not 0.125), pool onto each
+        # canonical 1,4,4,4,4 cell by ``min`` (cells 1-3 hold 0.25, cell 4 holds
+        # 0.5) and reach the paired setter as ``Tv = 12`` uniform latent-cell
+        # planes, not 39 sampled frames it would resample into their neighbours.
         self.assertEqual(mask_values(graph, "socket_mask_video"),
-                         [1] * 2 + [0.25] * 4 + [0.125] * 4 + [0.5] * 4 + [1] * 25)
+                         [1.0] + [0.25] * 3 + [0.5] + [1.0] * 7)
+        self.assertEqual(graph["socket_mask_video_0"]["inputs"]["width"], 4)
+        self.assertEqual(graph["socket_mask_video_0"]["inputs"]["height"], 4)
+        # The audio stream has no temporal reducer here, so its claims stay
+        # frame-level: only frames [4, 7) are restricted, and only to 0.75.
+        self.assertEqual(mask_values(graph, "socket_mask_audio"),
+                         [1.0] * 4 + [0.75] * 3 + [1.0] * 32)
 
     def test_mask_native_restrict(self):
         provider = _socket_provider(mask_only=True)
@@ -712,6 +750,19 @@ class GraphParityTests(unittest.TestCase):
         }, prepared)
         self.assertEqual(graph["socket_mask_video_restrict"]["class_type"], "MaskComposite")
         self.assertFalse(any(r["class_type"] == "MiniMaxH3SetAVNoiseMask" for r in graph.values()))
+        # F4 superseded by Plan 157 LM-2. This request keeps the V2V
+        # ``source_mask`` path, so the same claims must arrive as a 39-frame
+        # raster at canvas size: pooled per canonical cell by ``min`` and
+        # broadcast back across the group. Frames 6-9 hold 0.25 (not 0.125), and
+        # the broadcast makes the kept ``max`` temporal reducer an identity.
+        self.assertEqual(mask_values(graph, "socket_mask_video"),
+                         [1.0] + [0.25] * 12 + [0.5] * 4 + [1.0] * 22)
+        self.assertEqual(graph["masked_edit"]["inputs"]["mask_temporal_reduce"], "max")
+        self.assertEqual(graph["socket_mask_video_0"]["inputs"]["width"], 1024)
+        # The native edit's ``source_mask`` is still the restriction composite, and
+        # the restriction it multiplies in is the pooled, broadcast raster above.
+        self.assertEqual(graph["masked_edit"]["inputs"]["source_mask"],
+                         ["socket_mask_video_restrict", 0])
 
     def test_mask_continuation_refusal(self):
         from generation.compile import compile_job
@@ -755,6 +806,282 @@ class GraphParityTests(unittest.TestCase):
             {k: golden["data"][k] for k in ("graph", "bindings", "classes", "plan_keys")},
             self.tmp))
         self.assertEqual(result["plan"]["request_digest"], golden["request_digest"])
+
+
+PACK_MODULES = ("h3", "generation", "providers")
+
+
+def _pack_module_names():
+    return [name for name in sys.modules if name.partition(".")[0] in PACK_MODULES]
+
+
+def _load_hooks(root, name):
+    spec = importlib.util.spec_from_file_location(name, root / "extensions" / "vibecomfy.workflows" / "hooks.py")
+    hooks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hooks)
+    return hooks
+
+
+class HookIsolationTests(unittest.TestCase):
+    """Hook calls neither leak engine facts across registries nor run another revision's pack code."""
+
+    def setUp(self):
+        saved = {name: sys.modules[name] for name in _pack_module_names()}
+        path = list(sys.path)
+
+        def restore():
+            for name in _pack_module_names():
+                del sys.modules[name]
+            sys.modules.update(saved)
+            sys.path[:] = path
+        self.addCleanup(restore)
+        # Import into fresh packages. Removing a new submodule from sys.modules
+        # alone would leave it attached to a previously loaded parent package.
+        for name in saved:
+            del sys.modules[name]
+        self.tmp = Path(tempfile.mkdtemp(prefix="hook-isolation-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        from h3 import engine_facts
+        self.engine_facts = engine_facts
+        previous = engine_facts._INSTALLED
+        engine_facts._INSTALLED = None
+        self.addCleanup(setattr, engine_facts, "_INSTALLED", previous)
+        self.hooks = _load_hooks(ROOT, "steerable_hooks_isolation")
+
+    def _registry(self, label, seen=None, on_probe=None):
+        """Frozen facts labelled ``label``; every engine call records which facts the pack then resolves."""
+        facts = make_facts()
+        facts.label = label
+
+        def observe(name, original):
+            def call(*args, **kwargs):
+                from h3 import engine_facts
+                if seen is not None:
+                    seen.append((label, name, engine_facts.facts().label))
+                if on_probe is not None:
+                    on_probe(name)
+                return original(*args, **kwargs)
+            return call
+
+        class Extension(dict):
+            get = observe("extension_facts", dict.get)
+        facts.extension_facts = Extension()
+        facts.locked_models = observe("locked_models", facts.locked_models)
+        return facts
+
+    def test_interleaved_registries_keep_their_own_facts(self):
+        seen = []
+        b = self._registry("B", seen)
+        nested = []
+        image = self.tmp / "portrait.png"
+        Image.new("RGB", (64, 64), "gray").save(image)
+
+        def from_inside_a(name):
+            if name == "locked_models" and not nested:
+                nested.append(True)
+                self.hooks.capabilities(engine=b)
+                # B's call has returned: A's build must see A again, not B's facts.
+                from h3 import engine_facts
+                seen.append(("A", "after-nested-B", engine_facts.facts().label))
+        a = self._registry("A", seen, from_inside_a)
+
+        self.hooks.capabilities(engine=a)
+        self.hooks.capabilities(engine=b)
+        self.hooks.build({"prompt": "A subject waves.", "image_ref": str(image), "seed": 7}, {}, self.tmp / "job", engine=a)
+        self.hooks.capabilities(engine=b)
+        self.assertEqual({(label, name) for label, name, _ in seen},
+                         {("A", "extension_facts"), ("B", "extension_facts"), ("A", "locked_models"), ("A", "after-nested-B")})
+        self.assertEqual([row for row in seen if row[0] != row[2]], [])
+        self.assertEqual(len(nested), 1)
+
+    def test_failed_job_leaves_no_facts_behind(self):
+        failing = self._registry("A")
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("registry A failed")
+        failing.locked_models = boom
+        failing.custom_node_sources = boom
+        with self.assertRaisesRegex(RuntimeError, "registry A failed"):
+            self.hooks.capabilities(engine=failing)
+        with self.assertRaises(FileNotFoundError):
+            self.hooks.build({"prompt": "x", "image_ref": "missing.png"}, {}, self.tmp / "job", engine=failing)
+        with self.assertRaisesRegex(ValueError, "no generated output"):
+            self.hooks.after_outputs(self.tmp / "job", {}, {}, [], engine=failing, execution_context=object())
+        with self.assertRaisesRegex(RuntimeError, "facts are not installed"):
+            self.engine_facts.facts()
+        with self.assertRaisesRegex(RuntimeError, "facts are not installed"):
+            self.hooks.after_outputs(self.tmp / "job", {}, {}, ["out.mp4"], execution_context=object())
+
+    def test_binding_restores_the_previous_facts(self):
+        host, job = self._registry("host"), self._registry("job")
+        self.engine_facts.install(host)
+        self.hooks.capabilities(engine=job)
+        self.assertIs(self.engine_facts.facts(), host)
+
+    def test_scope_leaves_sys_path_as_found(self):
+        before = list(sys.path)
+        self.hooks.capabilities(engine=self._registry("A"))
+        self.assertEqual(sys.path, before)
+
+    def test_inspect_inputs_before_capabilities_on_a_fresh_path_load(self):
+        sys.path[:] = [p for p in sys.path if Path(p).resolve() != ROOT]
+        before = list(sys.path)
+        hooks = _load_hooks(ROOT, "steerable_hooks_inspect")
+        handle = "sha256:" + "a" * 64
+        document = self.tmp / "request.json"
+        document.write_text(json.dumps({
+            "version": 2, "duration": 1, "prompt": "Keep the scene.",
+            "output": {"size": [64, 64]},
+            "media": [{"id": "source", "asset": handle, "role": "timeline",
+                       "modality": "video", "at": {"frame": 0}, "range": [0, 1]}],
+        }), encoding="utf-8")
+        host = SimpleNamespace(read_file_map_document=lambda value, **kw: value,
+                               is_media_handle=lambda asset: asset.startswith("sha256:"),
+                               input_requirements=SimpleNamespace)
+        result = hooks.inspect_inputs({"request": str(document)}, host=host)
+        self.assertEqual(result.handle_ids, (handle,))
+        self.assertEqual((result.file_map_port, result.lineage_port), ("asset_map", "request.asset"))
+        self.assertEqual(sys.path, before)
+
+    def _pack_copy(self, name):
+        copy = self.tmp / name
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(
+            ".git", "__pycache__", "tests", "subpacks", "docs", "*.pyc"))
+        return copy
+
+    def test_replaced_pack_revision_at_same_path_is_not_reused(self):
+        pack = self._pack_copy("pack")
+        marker = pack / "h3" / "__init__.py"
+        original = marker.read_text(encoding="utf-8")
+
+        def write(revision):
+            marker.write_text(original + f"\nREVISION = {revision!r}\n", encoding="utf-8")
+        hooks = _load_hooks(pack, "steerable_hooks_replaced")
+        # Another checkout's modules are already resident when the hook first runs.
+        self.assertTrue(any(name.partition(".")[0] == "h3" for name in sys.modules))
+        observed = []
+        for revision in ("A", "B", "A", "B"):
+            write(revision)
+            hooks.capabilities(engine=self._registry(revision))
+            self.assertEqual(Path(sys.modules["h3"].__file__).resolve().parent, marker.parent.resolve())
+            observed.append(sys.modules["h3"].REVISION)
+            # Code the call imported lazily is the same revision as the package.
+            from h3 import engine_facts as resident
+            self.assertEqual(Path(resident.__file__).resolve(), (marker.parent / "engine_facts.py").resolve())
+        self.assertEqual(observed, ["A", "B", "A", "B"])
+
+
+@dataclass(frozen=True)
+class HostHookResult:
+    """The host's public after_outputs result, injected as ``facts.hook_result``."""
+
+    outputs: tuple
+    evidence: object = None
+    build_commitments: object = None
+
+
+class AfterOutputsHookResultTests(unittest.TestCase):
+    """H3's after_outputs returns the injected public result, never a list with attributes."""
+
+    TASK, ATTEMPT = "task-1", "attempt-1"
+    ROLE = "vibecomfy_run:0"
+    EVIDENCE_MAX_BYTES = 131072
+
+    def setUp(self):
+        from unittest import mock
+        self.tmp = Path(tempfile.mkdtemp(prefix="r14-hook-result-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        spec = importlib.util.spec_from_file_location(
+            "steerable_hooks_result", ROOT / "extensions" / "vibecomfy.workflows" / "hooks.py")
+        self.hooks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.hooks)
+        self.candidate = self.tmp / "scratch" / "candidate.bin"
+        self.candidate.parent.mkdir()
+        self.candidate.write_bytes(b"composed candidate")
+        digests = {key: f"{index:x}" * 64 for index, key in enumerate(
+            ("request_digest", "job_digest", "compilation_digest", "contribution_snapshot_digest"), 1)}
+        self.view = {**digests, "references": []}
+        self.commitment = {"version": 1, "namespace": "fixture.build", "output_role": self.ROLE,
+                           "task_id": self.TASK, "attempt_id": self.ATTEMPT,
+                           "computed_digest": "sha256:" + "a" * 64}
+        state = {"preparation": {"request_digest": digests["request_digest"], "intent": {},
+                                 "job": {"placed": []}},
+                 "source": None, "plan": {"resolved_job_view": self.view, "compilation_digest": "c"},
+                 "verified_build_commitment": self.commitment}
+        from generation import compose, stages, take, verify
+        for module, name, value in (
+                (stages, "load_build_state", state),
+                (stages, "load_compilation_manifest", {"workflow": {}}),
+                (stages, "_sealed_plan", {"resolved_job_view": self.view}),
+                (compose, "compose_candidate", {"candidate": {"path": str(self.candidate)}, "source": {}}),
+                (verify, "verify_candidate", {"coverage": {"video": {"width": 64, "height": 64, "frames": 48}}}),
+                (take, "is_continuation", False)):
+            patcher = mock.patch.object(module, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.facts = replace_facts(make_facts(), hook_result=HostHookResult)
+
+    def _after_outputs(self, outputs=("raw.bin",), facts=None):
+        return self.hooks.after_outputs(self.tmp / "job", {}, {}, list(outputs),
+                                        engine=facts or self.facts, execution_context={"sealed": True})
+
+    def _copy_back(self, result):
+        """The managed consumer: one file per output, the digest of what lands, commitments bound to the attempt."""
+        self.assertIsInstance(result, HostHookResult)
+        managed = self.tmp / "host"
+        managed.mkdir(exist_ok=True)
+        self.assertEqual(len(result.outputs), 1)
+        for role, commitment in result.build_commitments.items():
+            self.assertEqual((commitment["task_id"], commitment["attempt_id"]), (self.TASK, self.ATTEMPT))
+            self.assertEqual(commitment["output_role"], role)
+        landed = managed / "first.bin"
+        shutil.copyfile(result.outputs[0], landed)
+        return hashlib.sha256(landed.read_bytes()).hexdigest()
+
+    def test_returns_the_injected_public_result_not_a_list(self):
+        result = self._after_outputs()
+        self.assertIs(type(result), HostHookResult)
+        self.assertNotIsInstance(result, (list, tuple))
+        self.assertEqual(result.outputs, (str(self.candidate),))
+        self.assertEqual(result.build_commitments, {self.ROLE: self.commitment})
+        self.assertFalse(hasattr(result, "producer_evidence"))
+
+    def test_evidence_is_the_declared_bounded_json_view(self):
+        evidence = self._after_outputs().evidence
+        self.assertEqual(evidence["authority"], {key: self.view[key] for key in (
+            "request_digest", "job_digest", "compilation_digest", "contribution_snapshot_digest")})
+        self.assertEqual(evidence["view"], self.view)
+        self.assertEqual(evidence["observed_delivery"],
+                         {"video": {"width": 64, "height": 64, "frames": 48}, "basis": "verified_candidate"})
+        encoded = json.dumps(evidence, sort_keys=True, allow_nan=False).encode("utf-8")
+        self.assertLessEqual(len(encoded), self.EVIDENCE_MAX_BYTES)
+        declared = (ROOT / "extensions" / "vibecomfy.workflows" / "h3.yaml").read_text(encoding="utf-8")
+        self.assertIn("capability: h3.resolved-job-view.v1", declared)
+        self.assertIn(f"max_bytes: {self.EVIDENCE_MAX_BYTES}", declared)
+
+    def test_replacement_digest_is_the_composed_bytes_after_cleanup(self):
+        result = self._after_outputs()
+        digest = self._copy_back(result)
+        shutil.rmtree(self.candidate.parent)  # the hook's scratch is gone; the managed copy remains
+        self.assertEqual(digest, hashlib.sha256(b"composed candidate").hexdigest())
+        self.assertEqual((self.tmp / "host" / "first.bin").read_bytes(), b"composed candidate")
+
+    def test_one_output_role_only(self):
+        with self.assertRaisesRegex(ValueError, "no generated output"):
+            self._after_outputs(outputs=())
+        with self.assertRaisesRegex(ValueError, "one output role"):
+            self._after_outputs(outputs=("a.bin", "b.bin"))
+
+    def test_a_host_without_the_constructor_fails_the_job(self):
+        facts = make_facts()
+        self.assertFalse(hasattr(facts, "hook_result"))
+        with self.assertRaisesRegex(ValueError, "hook-result constructor"):
+            self._after_outputs(facts=facts)
+        with self.assertRaisesRegex(ValueError, "hook-result constructor"):
+            self._after_outputs(facts=replace_facts(facts, hook_result=None))
+
+    def test_no_legacy_list_shim_remains(self):
+        self.assertFalse(hasattr(self.hooks, "_SettledOutputs"))
 
 
 if __name__ == "__main__":

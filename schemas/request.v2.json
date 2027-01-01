@@ -29,7 +29,8 @@
       }
     },
     "settings": {"$ref": "#/$defs/settings"},
-    "media": {"type": "array", "items": {"$ref": "#/$defs/media"}}
+    "media": {"type": "array", "items": {"$ref": "#/$defs/media"}},
+    "controls": {"type": "array", "items": {"$ref": "#/$defs/control"}}
   },
   "$defs": {
     "asset": {
@@ -74,6 +75,23 @@
         "else": {"not": {"anyOf": [{"required": ["strength"]}, {"required": ["phase"]}, {"required": ["mask"]}, {"required": ["params"]}]}}},
         {"if": {"required": ["hold"]},
          "then": {"properties": {"role": {"const": "timeline"}, "modality": {"const": "image"}}}}]},
+    "control": {
+      "description": "Authored values of one provider operation. The binding is the saved edit's pin; each value names an input and component, never a port, slot or position. The value must satisfy the operation's schema and the provider must still be admitted at the pinned digest.",
+      "type": "object", "additionalProperties": false, "required": ["binding", "values"],
+      "properties": {
+        "binding": {"type": "object", "additionalProperties": false, "required": ["operation", "version", "provider", "digest"],
+          "properties": {
+            "operation": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*\\.[a-z][a-z0-9_-]*$"},
+            "version": {"type": "integer", "minimum": 1},
+            "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*\\.[a-z][a-z0-9_-]*$"},
+            "digest": {"type": "string", "pattern": "^[0-9a-f]{12}$"}}},
+        "values": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "additionalProperties": false, "required": ["input_id", "component", "value"],
+          "properties": {
+            "input_id": {"type": "string", "minLength": 1},
+            "component": {"enum": ["image", "video", "audio", "soundtrack"]},
+            "branch": {"type": "string", "minLength": 1},
+            "value": {}}}}}},
     "settings": {
       "type": "object",
       "additionalProperties": false,

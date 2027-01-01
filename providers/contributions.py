@@ -23,8 +23,8 @@ from referencing.exceptions import NoSuchResource, Unresolvable
 from providers.reference_contract import operation_index, validate_provider_occurrences
 
 API_VERSION = 1
-SOCKETS = ('actions', 'conditioning', 'model', 'guider', 'sampler_wrap', 'loop', 'media')
-EXCLUSIVE_SOCKETS = ('guider', 'loop')
+SOCKETS = ('actions', 'conditioning', 'conditioning_pair', 'model', 'guider', 'sampler_wrap', 'loop', 'media')
+EXCLUSIVE_SOCKETS = ('guider', 'loop', 'conditioning_pair')
 SURFACE = re.compile(r'^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+)$')
 QUALIFIED = re.compile(r'^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$')
 
@@ -157,13 +157,20 @@ def validate_pair_provenance(rows: Mapping[str, Any]) -> None:
                     raise ValueError(f'{kind}: model_failure pair requires observed evidence with run_reference and date') from None
 
 
-SOCKET_OUTPUTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING', 'guider': 'GUIDER',
-                  'sampler_wrap': 'SAMPLER', 'loop': 'LATENT'}
+SOCKET_OUTPUTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING', 'conditioning_pair': 'CONDITIONING',
+                  'guider': 'GUIDER', 'sampler_wrap': 'SAMPLER', 'loop': 'LATENT'}
 SOCKET_INPUTS = {'model': {'model'}, 'conditioning': {'conditioning'},
+                 'conditioning_pair': {'conditioning_a', 'conditioning_b'},
                  'guider': {'model', 'conditioning'}, 'sampler_wrap': {'sampler'},
                  'loop': {'guider', 'sampler', 'latent', 'sigmas', 'noise'}}
-COMPILER_PORTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING', 'guider': 'GUIDER',
+COMPILER_PORTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING',
+                  'conditioning_a': 'CONDITIONING', 'conditioning_b': 'CONDITIONING', 'guider': 'GUIDER',
                   'sampler': 'SAMPLER', 'latent': 'LATENT', 'sigmas': 'SIGMAS', 'noise': 'NOISE', 'length': 'INT'}
+
+#: The one combination a mask claim may use. A claim restricts H3-owned sampler
+#: strength; pooling and combining by ``min`` is what stops a grant maximum, or
+#: the temporal grouping of the sampler's own grid, from reopening a held frame.
+MASK_CLAIM_REDUCTION = 'min'
 
 
 def validate_socket_data(value: Any, label: str) -> None:
@@ -186,6 +193,31 @@ def validate_socket_value(value: Any, wire: str, label: str) -> None:
              or (wire == 'BOOLEAN' and type(value) is bool))
     if not valid:
         raise ValueError(f'{label}: literal value does not match {wire}; graph handles require a compiler source')
+
+
+def _validate_pair_record(label: str, row: Mapping[str, Any], ports: Mapping[str, str]) -> None:
+    """One reducer takes exactly A and B, each once, from two distinct named branches."""
+    pair = row.get('pair')
+    if (not isinstance(pair, Mapping) or set(pair) != {'a', 'b'}
+            or not all(isinstance(pair[key], str) and pair[key].strip() for key in ('a', 'b'))):
+        raise ValueError(f'{label}: conditioning_pair requires pair.a and pair.b branch ids')
+    if pair['a'] == pair['b']:
+        raise ValueError(f"{label}: duplicate pair target {pair['a']}; the pair needs two distinct branches")
+    sources = [binding['source'] for binding in row['inputs'].values() if 'source' in binding]
+    if len(row['inputs']) != 2 or sorted(sources) != ['conditioning_a', 'conditioning_b']:
+        raise ValueError(f'{label}: conditioning_pair binds conditioning_a and conditioning_b once each, on two ports')
+    report = row.get('report')
+    if report is not None and (report not in row['outputs'] or report == row['output']
+                               or ports[report] != 'STRING'):
+        raise ValueError(f'{label}: report must name one declared STRING output other than the joined conditioning')
+
+
+def pair_lowering(fields: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The one data-only pair reducer a provider declares, or ``None``."""
+    rows = [row for row in fields.get('lowerings', ()) if row['socket'] == 'conditioning_pair']
+    if len(rows) > 1:
+        raise ValueError('two conditioning_pair lowerings in one pass')
+    return rows[0] if rows else None
 
 
 def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
@@ -266,6 +298,10 @@ def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
                 raise ValueError(f'{label}: a branch selector requires per_branch conditioning')
         elif 'stage' in row or 'branch' in row:
             raise ValueError(f'{label}: only conditioning lowerings select a branch stage')
+        if socket == 'conditioning_pair':
+            _validate_pair_record(label, row, ports)
+        elif 'pair' in row or 'report' in row:
+            raise ValueError(f'{label}: only a conditioning_pair lowering names a pair or report')
     for claim in fields.get('mask_claims', ()):
         clock = fields.get('clocks', {}).get(claim['during'], {})
         if (claim['during'] not in parameters or clock.get('clock') != 'mask_time'
@@ -273,6 +309,9 @@ def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
             raise ValueError(f'{owner}: mask claim requires a declared mask_time parameter in frames')
         if isinstance(claim['strength'], str) and claim['strength'] not in parameters:
             raise ValueError(f'{owner}: mask strength parameter is not declared')
+        if claim.get('reduction', MASK_CLAIM_REDUCTION) != MASK_CLAIM_REDUCTION:
+            raise ValueError(f"{owner}: mask claim reduction must be {MASK_CLAIM_REDUCTION!r}; "
+                             "a claim can only restrict sampler strength")
 
 
 def resolve_provider_parameters(owner: str, fields: Mapping[str, Any], supplied: Any) -> Any:
@@ -537,6 +576,24 @@ class ProviderInputs:
         object.__setattr__(self, 'libraries', tuple(freeze(row) for row in self.libraries))
 
 
+def pair_branches(inputs: Any) -> tuple[dict[str, str], ...] | None:
+    """The two Omni branches a selected pair reducer joins, in canonical order.
+
+    Branch order fixes the target identities (and which latent seeds the one
+    sampler), so it sorts by id and never by role: swapping A and B swaps roles only.
+    """
+    if not isinstance(inputs, ProviderInputs):
+        return None
+    rows = [row for provider in inputs.contributions if provider.id in inputs.selected
+            for row in [pair_lowering(provider.fields)] if row is not None]
+    if not rows:
+        return None
+    if len(rows) > 1:
+        raise ValueError('two conditioning_pair writers in one pass')
+    pair = rows[0]['pair']
+    return tuple({'id': name, 'encoder': 'Omni'} for name in sorted({pair['a'], pair['b']}))
+
+
 def host_provider_inputs(engine: Any) -> ProviderInputs:
     """Project admitted generic host facts into H3-owned provider inputs.
 
@@ -652,8 +709,15 @@ def job_snapshot_facts(job: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
     video = [row for row in job['placed'] if row['stream'] == 'video']
     video_grants = [row for row in job['grants'] if row['stream'] == 'video' and row['action'] == 'generate']
     audio_grants = [row for row in job['grants'] if row['stream'] == 'audio' and row['action'] == 'generate' and row['strength'] > 0]
-    prefix = (len(video) == 1 and video[0].get('modality') == 'video'
-              and video[0]['interval'][0] == 0 and video[0]['interval'][1] < job['canvas']['frames'])
+    # Exact suffix stills are additional picture owners inside the generated
+    # suffix, so the prefix relation is a function of the video owner alone
+    # (Plan 157 LM-4).
+    sources = [row for row in video if row.get('modality') == 'video']
+    stills = [row for row in video if row is not sources[0]] if len(sources) == 1 else []
+    prefix = (len(sources) == 1
+              and sources[0]['interval'][0] == 0 and sources[0]['interval'][1] < job['canvas']['frames']
+              and all(row.get('modality') == 'image' and row.get('still', {}).get('hold') == 'chunk'
+                      for row in stills))
     continuation = prefix and not video_grants
     from h3.generation import _is_bridge_job
     bridge = _is_bridge_job(job)
@@ -661,6 +725,10 @@ def job_snapshot_facts(job: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
     source_latent = bool(video and (not job['model'].get('adapters') or regional or audio_grants)) and not continuation and not bridge
     captured = continuation and any(row.get('id') == 'captured-continuation' for row in job.get('passes', ()))
     conditions = (['captured_continuation'] if captured else ['continuation']) if continuation else ['generated_builder']
+    if continuation and stills:
+        # The donor's backed keyframes writer is only needed when a suffix still
+        # is pinned; a plain prefix continuation keeps its existing inventory.
+        conditions.append('prefix_stills')
     if bridge:
         conditions.append('bridge')
     from h3.generation import _is_insert_job
@@ -688,12 +756,19 @@ def job_snapshot_facts(job: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
         conditions.append('video_reference')
     if any(row.get('modality') == 'video' for row in job.get('guides', ())):
         conditions.append('video_guide')
+    # Authored per-reference values pin the provider kind they name, so admission
+    # checks that capability, its conflicts and its footprint like any used kind.
+    controls = job.get('controls') or ()
+    for provider in sorted({row['binding']['provider'] for row in controls}):
+        if provider not in kinds:
+            kinds.append(provider)
     features = [f'kind={kind}' for kind in kinds]
     if continuation:
         features.append('continuation=true')
     return ({'steps': job['sampling']['steps'], 'features': features,
              'canvas': job['canvas'], 'passes': job.get('passes', []), 'branches': job.get('branches', []),
-             'sampling': job['sampling'], 'model': job['model']}, kinds, conditions)
+             'sampling': job['sampling'], 'model': job['model'], **({'controls': controls} if controls else {})},
+            kinds, conditions)
 
 
 def _binding_key(owner: str, lowering: str, port: str) -> str:

@@ -56,6 +56,10 @@ class H3Request:
             object.__setattr__(self, "_pending_output_check", True)
 
     @property
+    def pending_output_check(self) -> bool:
+        return bool(getattr(self, "_pending_output_check", False))
+
+    @property
     def canonical(self) -> H3Spec:
         """Return the Phase B view without changing legacy value or identity."""
         from .spec import canonical_spec

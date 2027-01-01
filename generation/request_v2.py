@@ -496,13 +496,20 @@ def _validate_character_swap_media(settings: Mapping[str, Any], media: list[dict
 
 
 def prefix_video_geometry(media: list[dict[str, Any]], duration: Any, *, allow_unresolved: bool = False) -> bool:
-    """One video placed at frame zero, leaving a nonempty generated suffix."""
+    """One video placed at frame zero, leaving a nonempty generated suffix.
+
+    Timeline stills are additional exact owners inside the suffix, not a second
+    source: they are placed by frame and never define the preserved prefix, so
+    the relation stays a function of the one timeline video (Plan 157 LM-4).
+    """
     timelines = [item for item in media if item.get("role") == "timeline"]
-    if len(timelines) != 1 or duration is None:
+    sources = [item for item in timelines if item.get("modality") == "video"
+               or (allow_unresolved and item.get("modality") is None)]
+    if len(sources) != 1 or duration is None:
         return False
-    source = timelines[0]
-    if source.get("modality") != "video" and not (allow_unresolved and source.get("modality") is None):
+    if any(item.get("modality") != "image" for item in timelines if item is not sources[0]):
         return False
+    source = sources[0]
     if source.get("resolved_at", {}).get("value") != 0:
         return False
     selected = source.get("resolved_range")
@@ -594,10 +601,22 @@ def _validate_output_prefix(media: list[dict[str, Any]], duration: Any, *,
     raise H3RequestError("output.lead_in is valid only for a continuation; generation output must declare size")
 
 
+def _controls(raw: Any, occurrences: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Authored per-reference values, keyed by input and component, never by port or position."""
+    from providers.reference_contract import ReferenceContractError, normalize_authored_controls
+    references = {item.get("id", item["occurrence_id"]): {"modality": item.get("modality"), "audio": item.get("audio")}
+                  for item in occurrences if item["role"] == "reference" and item.get("use") != "replacement"}
+    try:
+        return normalize_authored_controls(raw, references)
+    except ReferenceContractError as exc:
+        raise H3RequestError(str(exc), field="controls",
+                             fix="Author controls from a current provider preview, naming each input id and component") from exc
+
+
 def normalize_v2(raw: Mapping[str, Any], *, asset_modalities: Mapping[str, str] | None = None) -> H3Request:
     if "_derived_pass_view" in raw:
         raise H3RequestError("derived pass view cannot be executed: rebuild it from the full request")
-    _unknown(raw, {"version", "prompt", "duration", "media", "settings", "output"}, "request")
+    _unknown(raw, {"version", "prompt", "duration", "media", "settings", "output", "controls"}, "request")
     if raw.get("version") != 2: raise H3RequestError("version must be 2")
     prompt = raw.get("prompt")
     if isinstance(prompt, list) and prompt and all(isinstance(segment, Mapping) for segment in prompt):
@@ -796,6 +815,7 @@ def normalize_v2(raw: Mapping[str, Any], *, asset_modalities: Mapping[str, str] 
             if len(uses) > 1:
                 raise H3RequestError(f"{item['occurrence_id']} cannot be both conditioning and replacement audio")
             item["use"] = next(iter(uses), "conditioning")
+    controls = _controls(raw.get("controls", []), occurrences) if "controls" in raw else []
     settings = _settings(raw.get("settings", {}))
     if duration_fraction is None:
         ends: list[Fraction] = []
@@ -853,6 +873,10 @@ def normalize_v2(raw: Mapping[str, Any], *, asset_modalities: Mapping[str, str] 
                 raise H3RequestError(f"{location}<{kind} {ordinal}> names no reference; placed items and guides have no prompt tags")
     value = {"version": 2, "prompt": prompt, "duration": duration, "media": occurrences, "settings": settings, "profile": PROFILE, "output_count": 1}
     value["canvas"] = {"width": width, "height": height}
+    if controls:
+        # Authored values join the request identity only when present, so an
+        # uncontrolled request keeps its historical digest.
+        value["controls"] = controls
     if lead_in != DEFAULT_LEAD_IN:
         value["output"] = {"lead_in": lead_in}
     encoded = json.dumps(json_times(_identity_value(value)), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")

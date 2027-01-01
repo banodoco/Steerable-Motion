@@ -2092,7 +2092,7 @@
      "inputs": {
       "channel": "red",
       "image": [
-       "socket_mask_video_4_join",
+       "socket_mask_video_3_join",
        0
       ]
      }
@@ -2110,16 +2110,6 @@
      "inputs": {
       "mask": [
        "socket_mask_video_0",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_0_repeat": {
-     "class_type": "RepeatImageBatch",
-     "inputs": {
-      "amount": 2,
-      "image": [
-       "socket_mask_video_0_image",
        0
       ]
      }
@@ -2145,7 +2135,7 @@
      "class_type": "ImageBatch",
      "inputs": {
       "image1": [
-       "socket_mask_video_0_repeat",
+       "socket_mask_video_0_image",
        0
       ],
       "image2": [
@@ -2157,7 +2147,7 @@
     "socket_mask_video_1_repeat": {
      "class_type": "RepeatImageBatch",
      "inputs": {
-      "amount": 4,
+      "amount": 12,
       "image": [
        "socket_mask_video_1_image",
        0
@@ -2168,7 +2158,7 @@
      "class_type": "SolidMask",
      "inputs": {
       "height": 576,
-      "value": 0.125,
+      "value": 0.5,
       "width": 1024
      }
     },
@@ -2208,7 +2198,7 @@
      "class_type": "SolidMask",
      "inputs": {
       "height": 576,
-      "value": 0.5,
+      "value": 1.0,
       "width": 1024
      }
     },
@@ -2237,49 +2227,9 @@
     "socket_mask_video_3_repeat": {
      "class_type": "RepeatImageBatch",
      "inputs": {
-      "amount": 4,
+      "amount": 22,
       "image": [
        "socket_mask_video_3_image",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_4": {
-     "class_type": "SolidMask",
-     "inputs": {
-      "height": 576,
-      "value": 1.0,
-      "width": 1024
-     }
-    },
-    "socket_mask_video_4_image": {
-     "class_type": "MaskToImage",
-     "inputs": {
-      "mask": [
-       "socket_mask_video_4",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_4_join": {
-     "class_type": "ImageBatch",
-     "inputs": {
-      "image1": [
-       "socket_mask_video_3_join",
-       0
-      ],
-      "image2": [
-       "socket_mask_video_4_repeat",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_4_repeat": {
-     "class_type": "RepeatImageBatch",
-     "inputs": {
-      "amount": 25,
-      "image": [
-       "socket_mask_video_4_image",
        0
       ]
      }
@@ -2338,22 +2288,22 @@
    },
    "video_mask_values": [
     1.0,
-    1.0,
     0.25,
     0.25,
     0.25,
     0.25,
-    0.125,
-    0.125,
-    0.125,
-    0.125,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
     0.5,
     0.5,
     0.5,
     0.5,
-    1.0,
-    1.0,
-    1.0,
     1.0,
     1.0,
     1.0,
@@ -2771,7 +2721,7 @@
      "inputs": {
       "channel": "red",
       "image": [
-       "socket_mask_video_4_join",
+       "socket_mask_video_3_join",
        0
       ]
      }
@@ -2779,9 +2729,9 @@
     "socket_mask_video_0": {
      "class_type": "SolidMask",
      "inputs": {
-      "height": 64,
+      "height": 4,
       "value": 1.0,
-      "width": 64
+      "width": 4
      }
     },
     "socket_mask_video_0_image": {
@@ -2793,22 +2743,12 @@
       ]
      }
     },
-    "socket_mask_video_0_repeat": {
-     "class_type": "RepeatImageBatch",
-     "inputs": {
-      "amount": 2,
-      "image": [
-       "socket_mask_video_0_image",
-       0
-      ]
-     }
-    },
     "socket_mask_video_1": {
      "class_type": "SolidMask",
      "inputs": {
-      "height": 64,
+      "height": 4,
       "value": 0.25,
-      "width": 64
+      "width": 4
      }
     },
     "socket_mask_video_1_image": {
@@ -2824,7 +2764,7 @@
      "class_type": "ImageBatch",
      "inputs": {
       "image1": [
-       "socket_mask_video_0_repeat",
+       "socket_mask_video_0_image",
        0
       ],
       "image2": [
@@ -2836,7 +2776,7 @@
     "socket_mask_video_1_repeat": {
      "class_type": "RepeatImageBatch",
      "inputs": {
-      "amount": 4,
+      "amount": 3,
       "image": [
        "socket_mask_video_1_image",
        0
@@ -2846,9 +2786,9 @@
     "socket_mask_video_2": {
      "class_type": "SolidMask",
      "inputs": {
-      "height": 64,
-      "value": 0.125,
-      "width": 64
+      "height": 4,
+      "value": 0.5,
+      "width": 4
      }
     },
     "socket_mask_video_2_image": {
@@ -2868,16 +2808,6 @@
        0
       ],
       "image2": [
-       "socket_mask_video_2_repeat",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_2_repeat": {
-     "class_type": "RepeatImageBatch",
-     "inputs": {
-      "amount": 4,
-      "image": [
        "socket_mask_video_2_image",
        0
       ]
@@ -2886,9 +2816,9 @@
     "socket_mask_video_3": {
      "class_type": "SolidMask",
      "inputs": {
-      "height": 64,
-      "value": 0.5,
-      "width": 64
+      "height": 4,
+      "value": 1.0,
+      "width": 4
      }
     },
     "socket_mask_video_3_image": {
@@ -2916,49 +2846,9 @@
     "socket_mask_video_3_repeat": {
      "class_type": "RepeatImageBatch",
      "inputs": {
-      "amount": 4,
+      "amount": 7,
       "image": [
        "socket_mask_video_3_image",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_4": {
-     "class_type": "SolidMask",
-     "inputs": {
-      "height": 64,
-      "value": 1.0,
-      "width": 64
-     }
-    },
-    "socket_mask_video_4_image": {
-     "class_type": "MaskToImage",
-     "inputs": {
-      "mask": [
-       "socket_mask_video_4",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_4_join": {
-     "class_type": "ImageBatch",
-     "inputs": {
-      "image1": [
-       "socket_mask_video_3_join",
-       0
-      ],
-      "image2": [
-       "socket_mask_video_4_repeat",
-       0
-      ]
-     }
-    },
-    "socket_mask_video_4_repeat": {
-     "class_type": "RepeatImageBatch",
-     "inputs": {
-      "amount": 25,
-      "image": [
-       "socket_mask_video_4_image",
        0
       ]
      }
@@ -3021,37 +2911,10 @@
    ],
    "video_mask_values": [
     1.0,
-    1.0,
     0.25,
     0.25,
     0.25,
-    0.25,
-    0.125,
-    0.125,
-    0.125,
-    0.125,
     0.5,
-    0.5,
-    0.5,
-    0.5,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
-    1.0,
     1.0,
     1.0,
     1.0,
@@ -5428,9 +5291,9 @@
      "inputs": {
       "custom_height": 0,
       "custom_width": 0,
-      "force_rate": 24,
+      "force_rate": 40,
       "format": "AnimateDiff",
-      "frame_load_cap": 73,
+      "frame_load_cap": 122,
       "start_time": 0.0,
       "video": "1fe3b26e22d29966-audio-time-mask.mkv"
      }
@@ -5941,9 +5804,9 @@
      "inputs": {
       "custom_height": 0,
       "custom_width": 0,
-      "force_rate": 24,
+      "force_rate": 40,
       "format": "AnimateDiff",
-      "frame_load_cap": 39,
+      "frame_load_cap": 65,
       "start_time": 0.0,
       "video": "908057fb60f6d489-audio-time-mask.mkv"
      }

@@ -1,0 +1,113 @@
+# SM-6 strict RAMP provider: pack `ramp`.
+#
+# One host operation, `reference.strength@1`, implemented by the pinned WAS RAMP
+# nodes. The pack-owned adapter owns one exclusive `optimized_attention_override`
+# surface after the stock ModelAttentionBackend and applies exactly one anchor
+# list per active pass. Admission is metadata-only: no provider code is imported
+# to list, admit or bind a job.
+api: 1
+version: "0.1.0"
+status: experimental
+summary: Per-reference attention mass partitioning through the pinned WAS RAMP nodes
+example: See docs/SKILL.md#strict-adapter.
+effects: none
+sockets: [model]
+nodes:
+- repository: https://github.com/WASasquatch/ramp-comfyui.git
+  commit: bdb2ecc7779f5d8cd84736ec48c122331fd02189
+  classes:
+  - WASRampReference
+  - WASApplyRamp
+ports:
+  model: MODEL
+  MODEL: MODEL
+parameters_schema:
+  type: object
+  additionalProperties: false
+  required: [anchors]
+  properties:
+    anchors:
+      type: array
+      minItems: 1
+      items:
+        type: object
+        additionalProperties: false
+        required: [reference, index, strength, late_strength, binding, body, clip_start, clip_end, outside_strength]
+        properties:
+          reference: {enum: [Picture, Video, Audio]}
+          index: {type: integer, minimum: 1, maximum: 16}
+          strength: {type: number, minimum: 0, maximum: 16}
+          late_strength: {type: number, minimum: 0, maximum: 16}
+          binding: {type: number, minimum: 0, maximum: 8}
+          body: {enum: [both, latent, vision]}
+          clip_start: {type: number, minimum: 0, maximum: 1}
+          clip_end: {type: number, minimum: 0, maximum: 1}
+          outside_strength: {type: number, minimum: 0, maximum: 16}
+    scale: {enum: [share, multiplier]}
+    full_at: {type: number, minimum: 0.01, maximum: 1}
+    branches: {enum: [both, positive]}
+clocks: {}
+footprint:
+  writes:
+  - {surface: "wrapper:diffusion_model/optimized_attention_override", mode: exclusive, scope: global}
+  - {surface: "patch_replace:dit/double_block", mode: chain, scope: global}
+  requirements: []
+  refuses: []
+  cost: 0
+  node_classes:
+  - WASRampReference
+  - WASApplyRamp
+  noise_mask: false
+dependencies: []
+capabilities:
+  ramp.strength:
+    family: Context
+    shared_fields: {}
+    params: {}
+    limits:
+      reason: One apply per active pass; a missing span, a skipped block, an unexpected mask or a silent fallback is refused rather than approximated.
+      scope: Per-reference attention mass on the pinned H3 layout; the widened fallback is multiplier-only and never selected silently.
+      footprint_status: Source-predicted exclusive override surface; unmeasured on hardware.
+    conflicts: []
+    node_requirements: []
+    status: compiles
+    source_kind: astrid_rule
+    source_ref: Plan 140 SM-6 strict RAMP adapter (WASasquatch/ramp-comfyui bdb2ecc7)
+    footprint:
+      writes:
+      - {surface: "wrapper:diffusion_model/optimized_attention_override", mode: exclusive, scope: global}
+      requirements: []
+      refuses: []
+      cost: 0
+occurrences:
+- operation: reference.strength
+  version: 1
+  kind: ramp.strength
+  caption: Reference strength
+  components: [image, video, audio, soundtrack]
+  schema:
+    type: number
+    minimum: 0
+    maximum: 1
+  default: 1
+actions: []
+intent:
+  line: Steer each H3 reference's attention mass
+  choose_when: A shot needs per-reference influence over the generated video and audio.
+  gives_up: No new lever, node installation or silent path fallback; an unmatchable layout is refused.
+templates:
+- ramp:reference-strength
+- docs/templates/ramp-reference-strength.md
+skill_section: docs/SKILL.md#strict-adapter
+lowerings:
+- id: apply
+  socket: model
+  anchor: before_sample
+  node:
+    repository: https://github.com/WASasquatch/ramp-comfyui.git
+    commit: bdb2ecc7779f5d8cd84736ec48c122331fd02189
+    class: WASApplyRamp
+  inputs:
+    model: {source: model}
+  outputs: [MODEL]
+  output: MODEL

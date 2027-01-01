@@ -31,6 +31,10 @@ __all__ = [
     "CURVES",
     "CONTROL_RANGES",
     "BLEND_REASON",
+    "OPERATION",
+    "NODE_CLASS",
+    "UPSTREAM_REPOSITORY",
+    "UPSTREAM_COMMIT",
     "Tensor",
     "ControlRangeError",
     "curve_value",
@@ -61,6 +65,13 @@ CONTROL_RANGES = {
     "curve_cycles": (0.0, 32.0),
     "curve_phase": (-1.0, 1.0),
 }
+
+#: The one public operation and the one node it registers (upstream class
+#: ``H3OmniReferenceBlend``), with the pin the lowering must carry.
+OPERATION = "context_smashing.omni_reference_blend"
+NODE_CLASS = "H3ExperimentsOmniReferenceBlend"
+UPSTREAM_REPOSITORY = "https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git"
+UPSTREAM_COMMIT = "14cc4824d965f7c900b427b4d2d0241c8e7df58c"
 
 #: The staged provider's refusal, copied verbatim from
 #: ``banodoco/poms_packs`` ``h3_experiments/admit.py`` (``d6bf19b4``). The
@@ -266,12 +277,33 @@ def validate_controls(context_mix=0.5, reference_latent_mix=0.5, reference_curve
 
 
 def admit_omni_reference_blend(facts=None):
-    """The staged provider's admission verdict: the operation is refused today.
+    """The staged provider's admission verdict, refused unless the pair is verified.
 
-    Mirrors ``poms_packs`` ``h3_experiments/admit.py``. Returns the refusal
-    reason; ``SM-18`` removes the refusal only on the verified two-handle path.
+    Mirrors ``poms_packs`` ``h3_experiments/admit.py``: with no facts, or facts
+    that do not describe the verified two-handle path, it returns the refusal
+    reason verbatim. ``SM-18`` removes the refusal only on that path, which is
+    one the host built and ``omni_installed.verify_pair`` recorded: this
+    operation, the one pinned node, two distinct encoder outputs (``handles``)
+    under one 12-hex pair identity, and nothing discarded by the blend. A verified
+    path returns ``None``.
     """
-    return BLEND_REASON
+    if not isinstance(facts, dict) or facts.get("operation") != OPERATION:
+        return BLEND_REASON
+    node = facts.get("node")
+    if node != {"repository": UPSTREAM_REPOSITORY, "commit": UPSTREAM_COMMIT, "class": NODE_CLASS}:
+        return BLEND_REASON
+    handles = facts.get("handles")
+    if (not isinstance(handles, (list, tuple)) or len(handles) != 2
+            or not all(isinstance(handle, str) and handle.strip() for handle in handles)
+            or handles[0] == handles[1]):
+        return BLEND_REASON
+    identity = facts.get("pair")
+    if (not isinstance(identity, str) or len(identity) != 12
+            or any(char not in "0123456789abcdef" for char in identity)):
+        return BLEND_REASON
+    if facts.get("discarded") != []:
+        return BLEND_REASON
+    return None
 
 
 def require_independent_handles(conditioning_a, conditioning_b):

@@ -272,8 +272,13 @@ class InstalledSteeringDelivery(unittest.TestCase):
     def test_install_declares_no_download_or_arbitrary_path(self):
         for pack in ("nkd", "dials"):
             manifest = read_json(pack, "pack.yaml")
-            for resource in manifest["resources"]:
-                path = resource["path"]
+            # Every path the install declares: pack resources, the skill document and
+            # each action's own resources. None may be a download or an arbitrary path.
+            declared = [resource["path"] for resource in manifest["resources"]]
+            declared.append(manifest["documentation"]["path"])
+            for action in manifest.get("actions", {}).values():
+                declared.extend(resource["path"] for resource in action.get("resources", []))
+            for path in declared:
                 self.assertFalse(path.startswith(("http://", "https://", "/", "~")), path)
                 self.assertTrue((ROOT / "subpacks" / pack / path).is_file(), path)
         for raw in (self.nkd_raw, self.rack_raw):

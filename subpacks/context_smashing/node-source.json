@@ -1,0 +1,34 @@
+{
+  "repository": "https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment.git",
+  "commit": "14cc4824d965f7c900b427b4d2d0241c8e7df58c",
+  "license": "MIT",
+  "license_url": "https://github.com/Kentskooking/ComfyUI-MiniMaxH3-Experiment/blob/14cc4824d965f7c900b427b4d2d0241c8e7df58c/LICENSE",
+  "engine": {
+    "frame_per_token": [1, 4, 4, 4, 4]
+  },
+  "object_info": {
+    "pack_slug": "ComfyUI-MiniMaxH3-Experiment",
+    "git_commit": "14cc4824d965f7c900b427b4d2d0241c8e7df58c",
+    "classes": [
+      "H3ExperimentsOmniReferenceBlend"
+    ]
+  },
+  "scoped_entry": {
+    "subpath": "context_smashing/comfy_nodes",
+    "entry": "__init__.py",
+    "registers": [
+      "H3ExperimentsOmniReferenceBlend"
+    ],
+    "vendored": [
+      {
+        "file": "reference_blend.py",
+        "upstream": "conditioning/reference_blend.py"
+      },
+      {
+        "file": "reference_curve.py",
+        "upstream": "conditioning/reference_curve.py"
+      }
+    ],
+    "status": "source_only_unprovisioned"
+  }
+}
