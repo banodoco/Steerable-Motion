@@ -398,7 +398,12 @@ def build(inputs, files, out, *, engine=None, check_runtime=False, publish_sourc
     prepared_request = stages.H3Request(value=preparation["request"], digest=preparation["request_digest"])
     source_id = stages._authoritative_source_asset_id(prepared_request)
     source = paths[source_id] if source_id else None
-    if any(item.get("role") == "timeline" and item.get("modality") == "image" for item in request.value.get("media", [])):
+    if source is None and any(item.get("role") == "timeline" and item.get("modality") == "image"
+                              for item in request.value.get("media", [])):
+        # A still-canvas job has no timeline video and composes from its own
+        # prepared still source. A preserved prefix whose suffix holds exact
+        # stills keeps the prefix video as the one composition source: the
+        # composer restores each owner from its own occurrence (Plan 157 LM-4).
         source = str(work / "plan" / "compile" / "prepared-still-source.mkv")
     if source is not None and Path(source).resolve().is_relative_to(compiler_root.resolve()):
         target = retained / ("composition-source" + Path(source).suffix)

@@ -709,8 +709,15 @@ def job_snapshot_facts(job: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
     video = [row for row in job['placed'] if row['stream'] == 'video']
     video_grants = [row for row in job['grants'] if row['stream'] == 'video' and row['action'] == 'generate']
     audio_grants = [row for row in job['grants'] if row['stream'] == 'audio' and row['action'] == 'generate' and row['strength'] > 0]
-    prefix = (len(video) == 1 and video[0].get('modality') == 'video'
-              and video[0]['interval'][0] == 0 and video[0]['interval'][1] < job['canvas']['frames'])
+    # Exact suffix stills are additional picture owners inside the generated
+    # suffix, so the prefix relation is a function of the video owner alone
+    # (Plan 157 LM-4).
+    sources = [row for row in video if row.get('modality') == 'video']
+    stills = [row for row in video if row is not sources[0]] if len(sources) == 1 else []
+    prefix = (len(sources) == 1
+              and sources[0]['interval'][0] == 0 and sources[0]['interval'][1] < job['canvas']['frames']
+              and all(row.get('modality') == 'image' and row.get('still', {}).get('hold') == 'chunk'
+                      for row in stills))
     continuation = prefix and not video_grants
     from h3.generation import _is_bridge_job
     bridge = _is_bridge_job(job)
@@ -718,6 +725,10 @@ def job_snapshot_facts(job: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
     source_latent = bool(video and (not job['model'].get('adapters') or regional or audio_grants)) and not continuation and not bridge
     captured = continuation and any(row.get('id') == 'captured-continuation' for row in job.get('passes', ()))
     conditions = (['captured_continuation'] if captured else ['continuation']) if continuation else ['generated_builder']
+    if continuation and stills:
+        # The donor's backed keyframes writer is only needed when a suffix still
+        # is pinned; a plain prefix continuation keeps its existing inventory.
+        conditions.append('prefix_stills')
     if bridge:
         conditions.append('bridge')
     from h3.generation import _is_insert_job

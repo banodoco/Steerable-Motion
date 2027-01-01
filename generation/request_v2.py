@@ -496,13 +496,20 @@ def _validate_character_swap_media(settings: Mapping[str, Any], media: list[dict
 
 
 def prefix_video_geometry(media: list[dict[str, Any]], duration: Any, *, allow_unresolved: bool = False) -> bool:
-    """One video placed at frame zero, leaving a nonempty generated suffix."""
+    """One video placed at frame zero, leaving a nonempty generated suffix.
+
+    Timeline stills are additional exact owners inside the suffix, not a second
+    source: they are placed by frame and never define the preserved prefix, so
+    the relation stays a function of the one timeline video (Plan 157 LM-4).
+    """
     timelines = [item for item in media if item.get("role") == "timeline"]
-    if len(timelines) != 1 or duration is None:
+    sources = [item for item in timelines if item.get("modality") == "video"
+               or (allow_unresolved and item.get("modality") is None)]
+    if len(sources) != 1 or duration is None:
         return False
-    source = timelines[0]
-    if source.get("modality") != "video" and not (allow_unresolved and source.get("modality") is None):
+    if any(item.get("modality") != "image" for item in timelines if item is not sources[0]):
         return False
+    source = sources[0]
     if source.get("resolved_at", {}).get("value") != 0:
         return False
     selected = source.get("resolved_range")

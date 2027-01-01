@@ -54,8 +54,10 @@ def video_duration(probe: Any) -> float | None:
 def take_range(composition: Mapping[str, Any], *, lead_in: str, media_duration: float | None) -> list[float]:
     """``[start, end]`` seconds into the take's media.
 
-    ``drop`` uses the one generated video span from the composition manifest;
-    ``keep`` uses ``[0, duration]`` of the media actually stored.
+    ``drop`` is the whole generated suffix: the preserved prefix and every exact
+    still inside the suffix are part of the new performance, and a still splits
+    the generated permission intervals without shortening them. ``keep`` uses
+    ``[0, duration]`` of the media actually stored.
     """
     if composition.get("kind") != "steerable_motion_composition":
         raise TakeError("composition evidence is not an H3 composition manifest")
@@ -65,6 +67,11 @@ def take_range(composition: Mapping[str, Any], *, lead_in: str, media_duration: 
         return [0.0, round(float(media_duration), 6)]
     if lead_in != "drop":
         raise TakeError(f"unknown lead_in {lead_in!r}")
+    prefix = _preserved_prefix_end(composition)
+    if prefix is not None:
+        if media_duration is None or media_duration <= prefix:
+            raise TakeError("drop needs the stored media's duration")
+        return [prefix, round(float(media_duration), 6)]
     spans = (composition.get("changed_permissions") or {}).get("video") or []
     if len(spans) != 1:
         raise TakeError(f"drop needs exactly one generated video span, found {len(spans)}")
@@ -72,6 +79,15 @@ def take_range(composition: Mapping[str, Any], *, lead_in: str, media_duration: 
     if not 0 <= start < end:
         raise TakeError(f"generated span {start}..{end} is not a forward range")
     return [start, end]
+
+
+def _preserved_prefix_end(composition: Mapping[str, Any]) -> float | None:
+    """End (seconds) of a kept picture prefix that starts the delivered timeline."""
+    for span in (composition.get("protected_permissions") or {}).get("video") or []:
+        start, end = float(span[0]), float(span[1])
+        if start == 0.0 and end > 0.0:
+            return round(end, 6)
+    return None
 
 
 def write_take_report(out_dir: Path, report: Mapping[str, Any]) -> Path:
