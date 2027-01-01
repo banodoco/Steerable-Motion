@@ -1,252 +1,191 @@
-"""EX-14 host harness: a selected H3 video request reuses its admitted preview.
+"""R1.10: the live-lease admission guard at the production boundary.
 
-EX-4 removed the Agent-tree admission test whose
+EX-4 deleted the Agent-tree guard whose
 ``test_selected_video_reuses_admission_for_remote_live_build`` pinned that a
 selected H3 video request reuses the preview admitted for its dry run (same entry
 id, engine and target) for the live build while ``_runpod_leases`` reports a live
-machine. The pack owns the admitted preview; the Astrid host owns media resolution
-and the RunPod lifecycle, so this file carries the host harness that stands in for
-that boundary and drives the pack's real ``inspect_inputs`` and ``build``.
+machine. EX-14 restored the guard with a ``HostHarness`` that stood in for the
+host: ``HostHarness.live_build`` reused ``self.admission`` and the harness
+hard-coded ``h3`` and ``comfyui``, so regressing ``GenerationFacade`` to re-admit
+or change placement could not fail it.
 
-The guard: the dry-run preflight declares the request's media handles, resolves
-each one exactly once, freezes the request document and stages the files; the live
-build reuses that admission instead of re-resolving handles, re-admitting, or
-picking a different entry or engine. ``_runpod_leases`` reports a live machine, so
-the live build is remote and the caller's originals are gone by then.
+This drives the real ``GenerationFacade`` dry-to-live path instead, with the pack
+discoverable exactly as the host discovers it and a simulated live lease. The
+facade resolves each declared media handle once, freezes the request document and
+stages the files; the live build reuses that admission. The caller's originals are
+removed between the two calls, so a live build that re-resolves handles, re-admits
+or picks a different entry or engine fails.
 """
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import shutil
-import subprocess
-import sys
-
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Mapping
 
+import pytest
+
+pytest.importorskip("astrid.sdk", reason="drives the real Astrid GenerationFacade")
+
+#: The pack root, as the host loads the pack's hooks and modules.
 ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from PIL import Image  # noqa: E402
 
 
-def _load(name: str, path: Path):
-    """Load one module from its file, as the host loads the pack's hooks."""
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _digest(byte: bytes) -> str:
+    return "sha256:" + hashlib.sha256(byte).hexdigest()
 
 
-#: The pack's public entry, loaded as the host loads it: a file, not an installed module.
-HOOKS = _load("steerable_motion_admission_hooks", ROOT / "extensions" / "vibecomfy.workflows" / "hooks.py")
-#: The frozen injected-facts double the pack's own parity proof already maintains.
-PARITY = _load("steerable_motion_admission_facts", ROOT / "tests" / "test_h3_pack_parity.py")
-
-
-def digest(data: bytes) -> str:
-    return "sha256:" + hashlib.sha256(data).hexdigest()
-
-
-class MediaService:
+class _Media:
     """The host's managed media: one show and one staged file per digest."""
 
-    def __init__(self, blobs: Mapping[str, tuple[bytes, str]]):
-        self.blobs = dict(blobs)
+    def __init__(self, digests: dict[str, bytes]):
+        self.digests = dict(digests)
         self.show_calls: list[tuple[str, str]] = []
         self.open_calls: list[tuple[str, str, Path]] = []
 
-    def show(self, project: str, value: str):
-        self.show_calls.append((project, value))
-        blob = self.blobs.get(value)
-        if blob is None:
-            return SimpleNamespace(ok=False, error=SimpleNamespace(code="not_found",
-                                                                   message=f"no media {value}"))
-        data, filename = blob
-        return SimpleNamespace(ok=True, data={"digest": value, "filename": filename,
-                                              "media_type": "video/x-matroska", "size": len(data)})
+    def show(self, project: str, digest: str):
+        self.show_calls.append((project, digest))
+        if digest not in self.digests:
+            return SimpleNamespace(ok=False, error=SimpleNamespace(message="not found"))
+        return SimpleNamespace(ok=True, data={"digest": digest, "filename": "generated_images",
+                                              "media_type": "video/x-matroska",
+                                              "size": len(self.digests[digest])})
 
-    def open(self, project: str, value: str, *, cache_root, **kwargs: Any):
-        root = Path(cache_root)
+    def open(self, project: str, digest: str, **kwargs):
+        root = Path(kwargs["cache_root"])
         root.mkdir(parents=True, exist_ok=True)
-        data, filename = self.blobs[value]
-        path = root / filename
-        path.write_bytes(data)
-        self.open_calls.append((project, value, path))
+        path = root / "media.bin"
+        path.write_bytes(self.digests[digest])
+        self.open_calls.append((project, digest, path))
         return SimpleNamespace(ok=True, data={"local_path": str(path)})
 
 
-class HostHarness:
-    """The Astrid host boundary for one H3 video job.
+class _Client:
+    """The host client surface the media resolution reaches."""
 
-    The pack declares its media dependencies through ``hooks.inspect_inputs`` and
-    builds from a frozen request document and asset map. The host resolves each
-    declared handle once, stages it, and reuses that admission for the dry run and
-    the live build. ``_runpod_leases`` reports a live machine, so the live build is
-    remote.
-    """
-
-    def __init__(self, project: str, media: Mapping[str, tuple[bytes, str]], *, machine: str, work: Path):
-        self.project = project
-        self.media = MediaService(media)
-        self.machine = machine
-        self.work = Path(work)
-        self.entry_id = "h3"
-        self.engine = "comfyui"
-        self.target = SimpleNamespace(kind="runpod", machine=machine)
-        self.admission: SimpleNamespace | None = None
-        #: One record per build: the frozen request, the asset map and the transport it produced.
-        self.builds: list[dict[str, Any]] = []
-        self.facts = PARITY.make_facts()
-        self.facts.build_transport = lambda **kw: {"transport": "host", "remote": kw.get("remote")}
-
-    # -- the host API ``hooks.inspect_inputs`` is written against ----------------
-
-    def read_file_map_document(self, value: Any, *, allow_output_handles: bool = False,
-                               allow_empty: bool = False) -> dict[str, str]:
-        if isinstance(value, str):
-            value = json.loads(Path(value).read_text(encoding="utf-8"))
-        if not isinstance(value, Mapping) or (not value and not allow_empty):
-            raise self.validation_error("asset_map must be a readable map of asset IDs to files")
-        return {str(key): str(path) for key, path in value.items()}
-
-    def validation_error(self, message: str) -> ValueError:
-        return ValueError(message)
-
-    def is_media_handle(self, asset: Any) -> bool:
-        return isinstance(asset, str) and asset.startswith("sha256:")
-
-    def input_requirements(self, *, handle_ids: tuple[str, ...] = (), file_map_port: str | None = None,
-                           lineage_port: str | None = None) -> SimpleNamespace:
-        return SimpleNamespace(handle_ids=tuple(handle_ids), file_map_port=file_map_port,
-                               lineage_port=lineage_port)
-
-    # -- placement and the RunPod lease -----------------------------------------
-
-    def _runpod_leases(self, kind: str) -> list[dict[str, Any]]:
-        return [{"machine": self.machine, "id": self.machine, "live": True}]
-
-    def claimed_machine(self) -> str | None:
-        live = [row for row in self._runpod_leases(self.target.kind) if row.get("live")]
-        return str(live[0]["machine"]) if live else None
-
-    # -- admission and build ----------------------------------------------------
-
-    def dry_run(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        self.work.mkdir(parents=True, exist_ok=True)
-        requirements = HOOKS.inspect_inputs(inputs, host=self)
-        frozen = self.work / "request.json"
-        frozen.write_bytes(Path(str(inputs["request"])).read_bytes())
-        asset_map = dict(self.read_file_map_document(inputs.get("asset_map") or {}, allow_empty=True))
-        lineage = []
-        for index, handle in enumerate(requirements.handle_ids):
-            descriptor, record = self._resolve(handle, index)
-            asset_map[handle] = descriptor["local_path"]
-            lineage.append({"port": requirements.lineage_port, **record})
-        self.admission = SimpleNamespace(
-            entry_id=self.entry_id, engine=self.engine, target=self.target,
-            request=str(frozen), request_bytes=frozen.read_bytes(), asset_map=asset_map,
-            lineage=lineage, digest=hashlib.sha256(frozen.read_bytes()).hexdigest())
-        return self._build(self.work / "dry", publish=None)
-
-    def live_build(self) -> dict[str, Any]:
-        """The remote live build reuses the preview admitted for its dry run."""
-        if self.admission is None:
-            raise AssertionError("a live build must reuse the preview admitted for its dry run")
-        return self._build(self.work / "live", publish=self._publish)
-
-    def _resolve(self, handle: str, index: int) -> tuple[dict[str, str], dict[str, str]]:
-        shown = self.media.show(self.project, handle)
-        if not shown.ok:
-            raise self.validation_error(f"cannot show media handle {handle!r}")
-        opened = self.media.open(self.project, handle, cache_root=self.work / "media" / str(index),
-                                 materialize=True, preview_bytes=0, max_bytes=shown.data["size"])
-        if not opened.ok:
-            raise self.validation_error(f"cannot open media handle {handle!r}")
-        return ({"digest": handle, "local_path": opened.data["local_path"], "filename": shown.data["filename"]},
-                {"handle": handle, "digest": handle})
-
-    def _build(self, out: Path, *, publish: Any) -> dict[str, Any]:
-        inputs = {"request": self.admission.request, "asset_map": dict(self.admission.asset_map)}
-        result = HOOKS.build(inputs, {}, out, engine=self.facts, publish_source=publish)
-        self.builds.append({"request": inputs["request"], "asset_map": inputs["asset_map"],
-                            "transport": result["transport"]})
-        return result
-
-    def _publish(self, source: Path, expected: str) -> tuple[str, dict[str, Any]]:
-        target = self.work / "managed" / f"{expected}-prepared-source.mkv"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
-        return str(target), {"digest": "sha256:" + expected, "sha256": expected,
-                             "size_bytes": target.stat().st_size}
+    def __init__(self, digests: dict[str, bytes]):
+        self.media = _Media(digests)
 
 
-def _video(path: Path, *, frames: int = 24) -> Path:
-    subprocess.run(
-        ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-f", "lavfi",
-         "-i", "color=c=blue:s=64x64:r=24", "-frames:v", str(frames),
-         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-         "-fflags", "+bitexact", str(path)],
-        check=True, capture_output=True, timeout=120)
-    return path
+def _request(tmp_path: Path, source: str, mask: str) -> dict[str, str]:
+    request = {"version": 2, "duration": 1, "prompt": "Keep the scene.",
+               "output": {"size": [64, 64]},
+               "media": [{"id": "source", "asset": source, "role": "timeline", "modality": "video",
+                          "at": {"frame": 0}, "range": [0, 1],
+                          "edit": [{"stream": "video", "during": [0, 1], "mask": {"asset": mask}}]}]}
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    return {"request": str(path), "asset_map": {"existing": "/already/staged.png"}}
 
 
-def _request(tmp_path: Path, source: str, mask: str) -> Path:
-    request = tmp_path / "request.json"
-    request.write_text(json.dumps({
-        "version": 2, "duration": 1, "prompt": "Keep the scene.",
-        "output": {"size": [64, 64]},
-        "media": [{"id": "source", "asset": source, "role": "timeline", "modality": "video",
-                   "at": {"frame": 0}, "range": [0, 1],
-                   "edit": [{"stream": "video", "during": [0, 1], "mask": {"asset": mask}}]}],
-    }), encoding="utf-8")
-    return request
+@pytest.fixture
+def pack_collection(tmp_path: Path) -> Path:
+    """A packs directory holding only the host pack, as the host installs it."""
+    collection = tmp_path / "packs"
+    collection.mkdir()
+    shutil.copytree(ROOT, collection / "steerable_motion",
+                    ignore=shutil.ignore_patterns(".git", "__pycache__", "tests", "subpacks"))
+    return collection
 
 
-def test_selected_video_reuses_admission_for_remote_live_build(tmp_path):
-    """The restored live-lease admission guard, driven through the host harness."""
-    source_path = _video(tmp_path / "source.mkv")
-    mask_path = tmp_path / "mask.png"
-    Image.new("L", (64, 64), 255).save(mask_path)
-    source, mask = digest(source_path.read_bytes()), digest(mask_path.read_bytes())
-    request = _request(tmp_path, source, mask)
+@pytest.fixture
+def selected_video(pack_collection, monkeypatch):
+    """The real ``GenerationFacade.video`` with the pack discoverable and no Runtime."""
+    monkeypatch.setenv("ASTRID_PACKS_PATH", str(pack_collection))
+    from astrid.core.element.registry import clear_default_registry_cache
+    from astrid.core.generation import preflight, settings
+    from astrid.sdk.generation import GenerationFacade
+
+    clear_default_registry_cache()
+    monkeypatch.setattr(settings, "read",
+                        lambda *args, **kwargs: settings.Snapshot({"defaults": {}}, 1, "runtime"))
+    monkeypatch.setattr(preflight, "select_generation_target", lambda *args, **kwargs: None)
+    monkeypatch.setattr(preflight, "require_generation_target_readiness", lambda *args, **kwargs: None)
+    return GenerationFacade().video
+
+
+def test_selected_video_reuses_admission_for_remote_live_build(selected_video, monkeypatch, tmp_path):
+    """The restored live-lease admission guard, driven through the real facade."""
+    from astrid.core.generation import entries, placement
+    from astrid.sdk import generation
+
+    class ObservedDryBuild(Exception):
+        pass
+
+    class ObservedLiveBuild(Exception):
+        pass
+
+    source, mask = _digest(b"source"), _digest(b"mask")
+    client = _Client({source: b"source", mask: b"mask"})
+    inputs = _request(tmp_path, source, mask)
+    request = Path(inputs["request"])
     expected = request.read_bytes()
-    harness = HostHarness(
-        "selected-project",
-        {source: (source_path.read_bytes(), "source.mkv"), mask: (mask_path.read_bytes(), "mask.png")},
-        machine="example-machine", work=tmp_path / "host")
-    inputs = {"request": str(request), "asset_map": {"existing": str(tmp_path / "staged.png")}}
+    document = tmp_path / "assets.json"
+    document.write_text(json.dumps({"existing": "/already/staged.png"}), encoding="utf-8")
 
-    preview = harness.dry_run(inputs)
-    # The caller's originals are gone: the live build must reuse the admitted preview.
-    request.unlink()
-    harness.media.blobs.clear()
-    live = harness.live_build()
+    # Plan 32 admits the placement at the SDK boundary, which requires the named
+    # machine to be a live lease in the RunPod journal.
+    target = placement.Placement(kind="runpod", machine="example-machine")
+    monkeypatch.setattr(placement, "resolve_placement", lambda *args, **kwargs: target)
+    monkeypatch.setattr(placement, "validate_placement", lambda value: value)
+    monkeypatch.setattr(placement, "_runpod_leases",
+                        lambda kind: [{"machine": "example-machine", "live": True}])
+    monkeypatch.setattr(generation, "_require_claimed_machine", lambda *args: None)
+    monkeypatch.setattr(entries, "runpod_engine", lambda *args: "comfyui")
+
+    original_impl = generation.GenerationFacade._generate_on_target_impl
+    calls: list[dict] = []
+    built_entries: list[str] = []
+
+    def observe_impl(self, **kwargs):
+        calls.append(kwargs)
+        try:
+            return original_impl(self, **kwargs)
+        except ObservedDryBuild:
+            assert kwargs["dry_run"]
+            # The live call consumes the admitted preview's entry and engine.
+            return {"entry": {"id": built_entries[-1]}, "target": {"engine": "comfyui"}}
+
+    staged: list[str] = []
+    snapshots: list[Path] = []
+
+    def build(entry, values, job_dir, *, publish_source=None, **kwargs):
+        built_entries.append(entry["id"])
+        mapping = values["asset_map"]
+        assert mapping["existing"] == "/already/staged.png"
+        staged.append(mapping[source])
+        assert Path(staged[-1]).read_bytes() == b"source"
+        snapshots.append(Path(values["request"]))
+        assert snapshots[-1].read_bytes() == expected
+        if publish_source is None:
+            # The caller's originals are gone before the live build.
+            request.unlink()
+            document.unlink()
+            client.media.digests.clear()
+            raise ObservedDryBuild
+        raise ObservedLiveBuild
+
+    monkeypatch.setattr(generation.GenerationFacade, "_generate_on_target_impl", observe_impl)
+    monkeypatch.setattr(entries, "build_entry", build)
+
+    with pytest.raises(ObservedLiveBuild):
+        selected_video(placement="runpod", mode="v2v", project="selected-project", client=client,
+                       request=inputs["request"], asset_map=str(document))
 
     # Exactly one show and one open per unique digest, staged once.
-    assert harness.media.show_calls == [("selected-project", source), ("selected-project", mask)]
-    assert [call[1] for call in harness.media.open_calls] == [source, mask]
-    assert len({str(call[2]) for call in harness.media.open_calls}) == 2
-    assert harness.admission.lineage == [
-        {"port": "request.asset", "handle": source, "digest": source},
-        {"port": "request.asset", "handle": mask, "digest": mask}]
-    # The dry and live calls carry an identical request snapshot and staged filename.
-    dry, live_call = harness.builds
-    assert harness.admission.request_bytes == expected
-    assert Path(dry["request"]).read_bytes() == expected
-    assert Path(live_call["request"]).read_bytes() == expected
-    assert dry["request"] == live_call["request"]
-    assert dry["asset_map"] == live_call["asset_map"]
-    assert preview["plan"]["request_digest"] == live["plan"]["request_digest"]
-    assert preview["bindings"] == live["bindings"]
-    # The dry run is local; the live build is remote, on the same entry, engine and target.
-    assert dry["transport"]["remote"] is None
-    assert live_call["transport"]["remote"] is not None
-    assert (harness.admission.entry_id, harness.admission.engine) == ("h3", "comfyui")
-    assert harness.claimed_machine() == "example-machine"
-    assert harness._runpod_leases("runpod") == [
-        {"machine": "example-machine", "id": "example-machine", "live": True}]
+    assert client.media.show_calls == [("selected-project", source), ("selected-project", mask)]
+    assert [call[1] for call in client.media.open_calls] == [source, mask]
+    assert len({str(call[2]) for call in client.media.open_calls}) == 2
+    # The dry and live calls carry an identical request snapshot and staged filename,
+    # the same admitted entry and engine, and the same runpod target.
+    assert built_entries == ["h3", "h3"]
+    assert len(staged) == 2 and staged[0] == staged[1]
+    assert not Path(staged[0]).exists()
+    assert len(snapshots) == 2 and snapshots[0] == snapshots[1]
+    assert not snapshots[0].exists()
+    dry, live = calls
+    assert dry["dry_run"] is True and live["dry_run"] is False
+    assert dry["placement"] == live["placement"] == "runpod"
+    assert live["_preview"] == {"entry": {"id": "h3"}, "target": {"engine": "comfyui"}}
+    assert target == placement.Placement(kind="runpod", machine="example-machine")
