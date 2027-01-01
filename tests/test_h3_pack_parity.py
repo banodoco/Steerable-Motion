@@ -311,8 +311,21 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class ImportScanTests(unittest.TestCase):
-    """Complete-scan invariants: no Astrid private imports, no dynamic loaders,
-    no retired identity, no LanPaint declaration in shipped code."""
+    """Complete-scan invariants: exactly one Astrid import — the single admission
+    authority, from its one importer — no dynamic loaders, no retired identity,
+    no LanPaint declaration in shipped code.
+
+    149 ``MOD-5b`` retired this pack's own admission copy onto
+    ``astrid.core.pack.provider_admission`` (``R19-OPENH3-MOD5B-PIN-AND-BOUNDARY``
+    pins the proof run to that merged head), so the pack is no longer Astrid-free:
+    it is bound to exactly that one Astrid module, from exactly one file, and any
+    other Astrid import — private or not — is still refused here.
+    """
+
+    #: The one Astrid module the pack may import, and the one file allowed to
+    #: import it.
+    ADMISSION_AUTHORITY = "astrid.core.pack.provider_admission"
+    ADMISSION_IMPORTER = "providers/contributions.py"
 
     def _python_files(self):
         files = []
@@ -338,8 +351,12 @@ class ImportScanTests(unittest.TestCase):
                 else:
                     continue
                 for name in names:
-                    if name == "astrid" or name.startswith("astrid."):
-                        violations.append(f"{path.relative_to(ROOT)}:{node.lineno} {name}")
+                    if not (name == "astrid" or name.startswith("astrid.")):
+                        continue
+                    if (name == self.ADMISSION_AUTHORITY
+                            and str(path.relative_to(ROOT)) == self.ADMISSION_IMPORTER):
+                        continue  # the single admission authority, and its single importer
+                    violations.append(f"{path.relative_to(ROOT)}:{node.lineno} {name}")
         self.assertEqual(violations, [])
 
     def test_no_retired_identity_in_code(self):

@@ -1,334 +1,66 @@
 """H3-owned contribution admission. Inputs are explicit host values, never discovery.
 
-This module imports neither Astrid nor provider code. The extension host supplies
-metadata and, when present, an already resolved pure admission function.
+The admission implementation is not kept here. ``astrid.core.pack.provider_admission``
+is the single authority and this module re-publishes its surface, so every former
+caller resolves through that one module (149 ``MOD-5b``). What remains here is the
+pack's own glue: the native-capability inventory, the occurrence index and the
+job/snapshot projections. None of it decides admission.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 import shutil
 import tempfile
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
-import jsonschema
-from referencing import Registry
-from referencing.exceptions import NoSuchResource, Unresolvable
+from astrid.core.pack.provider_admission import (
+    API_VERSION,
+    assemble_snapshot as _canonical_assemble_snapshot,
+    COMPILER_PORTS,
+    EXCLUSIVE_SOCKETS,
+    QUALIFIED,
+    SOCKET_INPUTS,
+    SOCKET_OUTPUTS,
+    SOCKETS,
+    ContributionSnapshot,
+    ProviderContribution,
+    _LOCAL_SCHEMA_REGISTRY,
+    _cost,
+    _deny_schema_retrieval,
+    _local_schema,
+    _refuse,
+    _validate_pair_record,
+    freeze,
+    load_provider_schema,
+    pair_lowering,
+    resolve_provider_parameters,
+    surfaces_overlap,
+    thaw,
+    validate_lowering_records,
+    validate_pair_provenance,
+    validate_socket_data,
+    validate_socket_value,
+    write_grammar,
+)
 from providers.reference_contract import operation_index, validate_provider_occurrences
 
-API_VERSION = 1
-SOCKETS = ('actions', 'conditioning', 'conditioning_pair', 'model', 'guider', 'sampler_wrap', 'loop', 'media')
-EXCLUSIVE_SOCKETS = ('guider', 'loop', 'conditioning_pair')
-SURFACE = re.compile(r'^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+)$')
-QUALIFIED = re.compile(r'^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$')
-
-
-def freeze(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        if any(not isinstance(k, str) for k in value):
-            raise ValueError('contribution mappings require string keys')
-        return MappingProxyType({k: freeze(v) for k, v in sorted(value.items())})
-    if isinstance(value, (list, tuple)):
-        return tuple(freeze(v) for v in value)
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return value
-    raise ValueError('contribution metadata must be finite JSON data')
-
-
-def thaw(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {k: thaw(v) for k, v in value.items()}
-    if isinstance(value, tuple):
-        return [thaw(v) for v in value]
-    return value
-
-
-@dataclass(frozen=True)
-class ProviderContribution:
-    id: str
-    api: int
-    provenance: Mapping[str, Any]
-    fields: Mapping[str, Any]
-    admit: Callable[[Mapping[str, Any]], str | None] | None = None
-
-    def __post_init__(self):
-        object.__setattr__(self, 'provenance', freeze(self.provenance))
-        object.__setattr__(self, 'fields', freeze(self.fields))
-
-
-@dataclass(frozen=True)
-class ContributionSnapshot:
-    """Single frozen admission authority; serialization preserves its digest."""
-    document: Mapping[str, Any]
-    digest: str
-
-    def __post_init__(self):
-        if not isinstance(self.document, Mapping):
-            raise ValueError('H3 contribution snapshot document must be a mapping')
-        frozen = freeze(self.document)
-        encoded = json.dumps(thaw(frozen), sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-        if hashlib.sha256(encoded).hexdigest() != self.digest or type(frozen.get('api')) is not int or frozen['api'] != API_VERSION:
-            raise ValueError('H3 contribution snapshot digest or API mismatch')
-        object.__setattr__(self, 'document', frozen)
-
-    def as_dict(self) -> dict[str, Any]:
-        return thaw(self.document)
-
-    @classmethod
-    def restore(cls, document: Mapping[str, Any], digest: str) -> 'ContributionSnapshot':
-        return cls(document, digest)
-
-    @property
-    def capabilities(self) -> Mapping[str, Any]:
-        return self.document['capabilities']
-
-
-def surfaces_overlap(first: str, second: str) -> bool:
-    """weights:* is a conservative declaration, not an actual Patcher key."""
-    return first == second or (
-        first.startswith('weights:') and second.startswith('weights:')
-        and (first == 'weights:*' or second == 'weights:*'))
-
-
-def _deny_schema_retrieval(uri: str) -> Any:
-    raise NoSuchResource(ref=uri)
-
-
-_LOCAL_SCHEMA_REGISTRY = Registry(retrieve=_deny_schema_retrieval)
-
-
-def _local_schema(value: Any, owner: str) -> None:
-    """A manifest must never cause admission to retrieve an external schema."""
-    if isinstance(value, Mapping):
-        for keyword in ('$ref', '$dynamicRef', '$recursiveRef', '$schema', '$id'):
-            if keyword in value and (not isinstance(value[keyword], str) or not value[keyword].startswith('#')):
-                raise ValueError(f'{owner}: parameter schema references must stay inside the manifest')
-        for child in value.values():
-            _local_schema(child, owner)
-    elif isinstance(value, (tuple, list)):
-        for child in value:
-            _local_schema(child, owner)
-
-
-def _refuse(first: str, second: str, reason: str) -> None:
-    raise ValueError(f'{first} and {second}: {reason}; remove one contribution or change the request.')
-
-
-def _cost(value: Any, steps: int, owner: str) -> tuple[float, ...]:
-    values = list(value) if isinstance(value, (tuple, list)) else [value] * steps
-    if len(values) != steps or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in values):
-        raise ValueError(f'{owner}: cost must be nonnegative evaluations per step, with one value per declared step')
-    return tuple(values)
-
-
-def validate_pair_provenance(rows: Mapping[str, Any]) -> None:
-    """Named model failures require observations; native API limits are rules."""
-    for kind, row in rows.items():
-        pairs = [*row.get('conflicts', ()), *row.get('control_rules', {}).values()]
-        for pair in pairs:
-            if not isinstance(pair, Mapping):
-                raise ValueError(f'{kind}: refusal pair must be an object')
-            labels = pair.get('features')
-            if (not isinstance(labels, (list, tuple)) or len(labels) != 2
-                    or any(not isinstance(label, str) or not label.strip() or label != label.strip()
-                           or not label.isprintable() for label in labels)
-                    or len(set(labels)) != 2):
-                raise ValueError(f'{kind}: conflict features must be exactly two distinct nonempty literal labels')
-            if any(not isinstance(pair.get(field), str) or not pair[field].strip() for field in ('reason', 'fix')):
-                raise ValueError(f'{kind}: conflict reason and fix must be nonempty strings')
-            classification = pair.get('pair_kind')
-            if classification not in ('model_failure', 'arrangement_limit', 'capability_limit', 'request_validation'):
-                raise ValueError(f'{kind}: refusal pair needs an explicit provenance kind')
-            if classification == 'model_failure':
-                evidence = pair.get('evidence', {})
-                try:
-                    if not isinstance(evidence.get('run_reference'), str) or not evidence['run_reference'].strip():
-                        raise ValueError('missing run')
-                    date.fromisoformat(evidence['date'])
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    raise ValueError(f'{kind}: model_failure pair requires observed evidence with run_reference and date') from None
-
-
-SOCKET_OUTPUTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING', 'conditioning_pair': 'CONDITIONING',
-                  'guider': 'GUIDER', 'sampler_wrap': 'SAMPLER', 'loop': 'LATENT'}
-SOCKET_INPUTS = {'model': {'model'}, 'conditioning': {'conditioning'},
-                 'conditioning_pair': {'conditioning_a', 'conditioning_b'},
-                 'guider': {'model', 'conditioning'}, 'sampler_wrap': {'sampler'},
-                 'loop': {'guider', 'sampler', 'latent', 'sigmas', 'noise'}}
-COMPILER_PORTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING',
-                  'conditioning_a': 'CONDITIONING', 'conditioning_b': 'CONDITIONING', 'guider': 'GUIDER',
-                  'sampler': 'SAMPLER', 'latent': 'LATENT', 'sigmas': 'SIGMAS', 'noise': 'NOISE', 'length': 'INT'}
-
+#: The point whose canonical generated schema bounds this pack, and that one
+#: schema read once: the write grammar and the mask-claim combination both come
+#: from it rather than being re-spelled here.
+POINT_DIR = Path(__file__).resolve().parents[1] / 'extensions' / 'points'
+PROVIDER_SCHEMA = 'provider.schema.json'
+_POINT_SCHEMA = load_provider_schema(POINT_DIR / PROVIDER_SCHEMA)
+#: The write grammar every footprint write is admitted against.
+SURFACE, WRITE_MODES = write_grammar(_POINT_SCHEMA)
 #: The one combination a mask claim may use. A claim restricts H3-owned sampler
 #: strength; pooling and combining by ``min`` is what stops a grant maximum, or
 #: the temporal grouping of the sampler's own grid, from reopening a held frame.
-MASK_CLAIM_REDUCTION = 'min'
-
-
-def validate_socket_data(value: Any, label: str) -> None:
-    """Socket declarations and converted values never carry local locators."""
-    if isinstance(value, Mapping):
-        for key, child in value.items():
-            if key in {'path', 'local_path', 'bundle', 'manifest_path', 'workflow_path', 'scratch_dir'}:
-                raise ValueError(f'{label}: socket data cannot contain local locator key {key}')
-            validate_socket_data(child, f'{label}.{key}')
-    elif isinstance(value, (list, tuple)):
-        for index, child in enumerate(value):
-            validate_socket_data(child, f'{label}[{index}]')
-
-
-def validate_socket_value(value: Any, wire: str, label: str) -> None:
-    """Literal inputs have scalar wire types; graph handles come from H3."""
-    valid = ((wire == 'INT' and type(value) is int)
-             or (wire == 'FLOAT' and type(value) in (int, float) and math.isfinite(value))
-             or (wire == 'STRING' and isinstance(value, str))
-             or (wire == 'BOOLEAN' and type(value) is bool))
-    if not valid:
-        raise ValueError(f'{label}: literal value does not match {wire}; graph handles require a compiler source')
-
-
-def _validate_pair_record(label: str, row: Mapping[str, Any], ports: Mapping[str, str]) -> None:
-    """One reducer takes exactly A and B, each once, from two distinct named branches."""
-    pair = row.get('pair')
-    if (not isinstance(pair, Mapping) or set(pair) != {'a', 'b'}
-            or not all(isinstance(pair[key], str) and pair[key].strip() for key in ('a', 'b'))):
-        raise ValueError(f'{label}: conditioning_pair requires pair.a and pair.b branch ids')
-    if pair['a'] == pair['b']:
-        raise ValueError(f"{label}: duplicate pair target {pair['a']}; the pair needs two distinct branches")
-    sources = [binding['source'] for binding in row['inputs'].values() if 'source' in binding]
-    if len(row['inputs']) != 2 or sorted(sources) != ['conditioning_a', 'conditioning_b']:
-        raise ValueError(f'{label}: conditioning_pair binds conditioning_a and conditioning_b once each, on two ports')
-    report = row.get('report')
-    if report is not None and (report not in row['outputs'] or report == row['output']
-                               or ports[report] != 'STRING'):
-        raise ValueError(f'{label}: report must name one declared STRING output other than the joined conditioning')
-
-
-def pair_lowering(fields: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """The one data-only pair reducer a provider declares, or ``None``."""
-    rows = [row for row in fields.get('lowerings', ()) if row['socket'] == 'conditioning_pair']
-    if len(rows) > 1:
-        raise ValueError('two conditioning_pair lowerings in one pass')
-    return rows[0] if rows else None
-
-
-def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
-    """Reconcile data-only node calls with the provider's pinned typed surface."""
-    validate_socket_data(fields.get('lowerings', ()), owner)
-    validate_socket_data(fields.get('mask_claims', ()), owner)
-    ports = fields.get('ports', {})
-    native_types = {'GRAPH', 'IMAGE', 'AUDIO', 'LATENT', 'CURVE', 'DATA', 'CONDITIONING',
-                    'CONDITIONING[]', 'MODEL', 'GUIDER', 'SAMPLER', 'SIGMAS', 'NOISE',
-                    'INT', 'FLOAT', 'STRING', 'BOOLEAN', 'MASK'}
-    asset_ports = {port for lowering in fields.get('lowerings', ()) for port, spec in lowering['inputs'].items()
-                   if 'admitted_asset' in spec and spec['expected_type'] == ports.get(port)}
-    if any(wire not in native_types and port not in asset_ports for port, wire in ports.items()):
-        raise ValueError(f'{owner}: custom port type requires a declared typed asset loader')
-    parameters = fields.get('parameters_schema', {}).get('properties', {})
-    identities = {(row['repository'], row['commit'], name)
-                  for row in fields.get('nodes', ()) for name in row['classes']}
-    ids, exclusive = set(), set()
-    for row in fields.get('lowerings', ()):
-        name, socket, identity = row['id'], row['socket'], row['node']
-        label = f'{owner}.{name}'
-        if name in ids:
-            raise ValueError(f'{label}: duplicate lowering id')
-        ids.add(name)
-        if socket not in fields['sockets']:
-            raise ValueError(f'{label}: lowering uses an undeclared socket {socket}')
-        if socket in EXCLUSIVE_SOCKETS:
-            if socket in exclusive:
-                raise ValueError(f'{label}: two {socket} lowerings in one pass')
-            exclusive.add(socket)
-        if (identity['repository'], identity['commit'], identity['class']) not in identities:
-            raise ValueError(f'{label}: lowering node is absent from the pinned node inventory')
-        if (identity['class'] in {'MiniMaxH3SetAVNoiseMask', 'SetLatentNoiseMask', 'H3V2VGranularFractionalDenoise'}
-                or 'noise_mask' in row['inputs'] or 'noise_mask' in row['outputs']):
-            raise ValueError(f'{label}: undeclared noise_mask write; use H3 mask_claims')
-        if any(port not in ports for port in (*row['inputs'], *row['outputs'])):
-            raise ValueError(f'{label}: every input and output needs a declared port type')
-        if any(port.startswith('_') or port == 'pass_raw' for port in row['inputs']):
-            raise ValueError(f'{label}: lowering inputs cannot set graph construction controls')
-        if row['output'] not in row['outputs'] or ports[row['output']] != SOCKET_OUTPUTS[socket]:
-            raise ValueError(f'{label}: selected output does not match the {socket} socket')
-        supplied = set()
-        for port, binding in row['inputs'].items():
-            if 'source' in binding:
-                source = binding['source']
-                supplied.add(source)
-                if ports[port] != COMPILER_PORTS[source]:
-                    raise ValueError(f'{label}.{port}: compiler source {source} has a different wire type')
-            elif 'admitted_asset' in binding or 'audio_occurrence' in binding:
-                parameter = binding.get('admitted_asset', binding.get('audio_occurrence'))
-                if parameter not in parameters or socket != 'model':
-                    raise ValueError(f'{label}.{port}: asset input requires a declared model socket parameter')
-                if 'admitted_asset' in binding:
-                    loader = binding['loader']
-                    if (loader['repository'], loader['commit'], loader['class']) not in identities:
-                        raise ValueError(f'{label}.{port}: asset loader is absent from the pinned node inventory')
-                    if (binding['expected_type'] != ports[port] or ports[port] in ('INT', 'FLOAT', 'BOOLEAN', 'STRING')
-                            or loader['input'].startswith('_') or loader['input'] == 'pass_raw'):
-                        raise ValueError(f'{label}.{port}: asset loader requires a matching typed port')
-                elif ports[port] != 'AUDIO':
-                    raise ValueError(f'{label}.{port}: audio occurrence requires an AUDIO port')
-            elif 'parameter' in binding and binding['parameter'] not in parameters:
-                raise ValueError(f'{label}.{port}: parameter is not declared in parameters_schema.properties')
-            elif 'value' in binding:
-                validate_socket_value(binding['value'], ports[port], f'{label}.{port}')
-        if (not SOCKET_INPUTS[socket].issubset(supplied)
-                or supplied - SOCKET_INPUTS[socket] - ({'length'} if socket == 'loop' else set())):
-            raise ValueError(f'{label}: {socket} requires exactly compiler inputs {sorted(SOCKET_INPUTS[socket])}')
-        if socket == 'model':
-            if row.get('anchor') not in ('loaded', 'after_adapters', 'after_shift', 'before_sample'):
-                raise ValueError(f'{label}: model lowering requires a published anchor')
-        elif 'anchor' in row:
-            raise ValueError(f'{label}: only model lowerings select an anchor')
-        if socket == 'conditioning':
-            if row.get('stage') not in ('per_branch', 'post_join'):
-                raise ValueError(f'{label}: conditioning lowering requires a branch stage')
-            if 'branch' in row and row['stage'] != 'per_branch':
-                raise ValueError(f'{label}: a branch selector requires per_branch conditioning')
-        elif 'stage' in row or 'branch' in row:
-            raise ValueError(f'{label}: only conditioning lowerings select a branch stage')
-        if socket == 'conditioning_pair':
-            _validate_pair_record(label, row, ports)
-        elif 'pair' in row or 'report' in row:
-            raise ValueError(f'{label}: only a conditioning_pair lowering names a pair or report')
-    for claim in fields.get('mask_claims', ()):
-        clock = fields.get('clocks', {}).get(claim['during'], {})
-        if (claim['during'] not in parameters or clock.get('clock') != 'mask_time'
-                or clock.get('space', 'frames') != 'frames'):
-            raise ValueError(f'{owner}: mask claim requires a declared mask_time parameter in frames')
-        if isinstance(claim['strength'], str) and claim['strength'] not in parameters:
-            raise ValueError(f'{owner}: mask strength parameter is not declared')
-        if claim.get('reduction', MASK_CLAIM_REDUCTION) != MASK_CLAIM_REDUCTION:
-            raise ValueError(f"{owner}: mask claim reduction must be {MASK_CLAIM_REDUCTION!r}; "
-                             "a claim can only restrict sampler strength")
-
-
-def resolve_provider_parameters(owner: str, fields: Mapping[str, Any], supplied: Any) -> Any:
-    """Resolve top-level defaults and validate the effective, detached object."""
-    parameters = thaw(freeze(supplied))
-    schema = thaw(fields.get('parameters_schema', {}))
-    if isinstance(parameters, dict):
-        for name, property_schema in schema.get('properties', {}).items():
-            if name not in parameters and isinstance(property_schema, Mapping) and 'default' in property_schema:
-                parameters[name] = thaw(freeze(property_schema['default']))
-    try:
-        jsonschema.Draft202012Validator(schema, registry=_LOCAL_SCHEMA_REGISTRY).validate(parameters)
-    except jsonschema.ValidationError as exc:
-        _refuse(owner, 'job parameters', exc.message)
-    except Unresolvable as exc:
-        _refuse(owner, 'job parameters', f'parameter schema reference cannot be resolved inside the manifest: {exc}')
-    return parameters
+MASK_CLAIM_REDUCTION = _POINT_SCHEMA['$defs']['mask_claim']['properties']['reduction']['const']
 
 
 def assemble_snapshot(
@@ -346,210 +78,26 @@ def assemble_snapshot(
     ``selected`` identifies requested providers, while discovery retains all
     admitted metadata. Requirement conditions are explicit facts from H3's
     existing arrangement analysis, not inferred from a kind's mere presence.
+
+    Nothing is admitted here (149 ``MOD-5b``): this is the pack's own name for
+    what ``astrid.core.pack.provider_admission`` decides, told that the native
+    inventory ``limits`` carries belongs to ``steerable_motion`` and handed this
+    pack's ``operation_index`` for the document's ``operations`` key.
+
+    The one rule kept here is the pack's own occurrence contract: the hook
+    indexes the admitted capabilities, so it cannot see a declaration naming a
+    capability its own provider never declared, or one provider declaring the
+    same operation twice. Every other refusal is the authority's.
     """
-    facts = freeze(job_facts or {})
-    steps = facts.get('steps', 1)
-    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
-        raise ValueError('job.steps must be a positive integer')
-    rows = thaw(freeze(limits))
-    schema = json.loads((Path(__file__).resolve().parents[1] / 'extensions/points/provider.schema.json').read_text())
-    inventory: dict[str, ProviderContribution] = {
-        f'steerable_motion.{kind.lower()}': ProviderContribution(f'steerable_motion.{kind.lower()}', API_VERSION,
-            {'pack': 'steerable_motion', 'version': '1', 'digest': hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()},
-            {'sockets': [], 'footprint': {'writes': [], 'requirements': [], 'refuses': [], 'cost': 0},
-             'capabilities': {kind: row},
-             **({'models': native_models, 'runtime': native_runtime or {}, 'host_lock_identity': native_host_lock_identity or {}, 'workflow_sources': native_workflow_sources or {}} if kind == 'settings' else {})})
-        for kind, row in rows.items()
-    }
-    kinds: dict[str, str] = {k: f'steerable_motion.{k.lower()}' for k in rows}
-    seen = set(inventory)
     for provider in sorted(providers, key=lambda value: value.id):
-        if provider.id in seen:
-            _refuse(provider.id, provider.id, 'duplicate contribution id')
-        seen.add(provider.id)
-    for p in sorted(providers, key=lambda p: p.id):
-        if not QUALIFIED.fullmatch(p.id):
-            raise ValueError(f'{p.id}: expected a qualified provider id')
-        if p.id in inventory or p.id in kinds.values():
-            _refuse(p.id, p.id, 'duplicate contribution id')
-        if type(p.api) is not int or p.api != API_VERSION:
-            raise ValueError(f'{p.id}: unsupported H3 contribution API {p.api}; use {API_VERSION}')
-        provenance = p.provenance
-        if (not isinstance(provenance, Mapping)
-                or provenance.get('pack') != p.id.split('.', 1)[0]
-                or not isinstance(provenance.get('version'), str) or not provenance['version'].strip()
-                or not isinstance(provenance.get('digest'), str)
-                or re.fullmatch(r'(?:[0-9a-f]{12}|[0-9a-f]{64})', provenance['digest']) is None):
-            raise ValueError(f'{p.id}: provenance must match its pack and carry a string version and SHA256 digest (registry 12 hex or full 64 hex)')
-        try:
-            jsonschema.Draft202012Validator(schema, format_checker=jsonschema.FormatChecker()).validate(thaw(p.fields))
-            _local_schema(p.fields['parameters_schema'], p.id)
-            jsonschema.Draft202012Validator.check_schema(thaw(p.fields['parameters_schema']))
-        except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
-            location = '.'.join(str(part) for part in exc.path)
-            raise ValueError(f'{p.id}: invalid H3 contribution at {location}: {exc.message}') from None
-        validate_provider_occurrences(p.id, thaw(p.fields))
-        sockets = p.fields.get('sockets', ())
-        if len(set(sockets)) != len(sockets) or any(s not in SOCKETS for s in sockets):
-            raise ValueError(f'{p.id}: invalid sockets')
-        validate_lowering_records(p.id, p.fields)
-        for action in p.fields.get('actions', ()):
-            if action.split('.', 1)[0] != p.provenance['pack']:
-                _refuse(p.id, action, 'preprocessing action must belong to its provider pack')
-            if action not in admitted_actions:
-                _refuse(p.id, action, 'preprocessing action is absent or unadmitted')
-        for kind, row in p.fields.get('capabilities', {}).items():
-            if not QUALIFIED.fullmatch(kind):
-                raise ValueError(f'{p.id}: capability {kind} must be qualified')
-            if kind in kinds:
-                _refuse(p.id, kinds[kind], f'duplicate capability {kind}')
-            kinds[kind] = p.id
-            rows[kind] = thaw(row)
-        inventory[p.id] = p
-    validate_pair_provenance(rows)
-    requested = set(selected)
-    for kind in used_kinds:
-        if kind not in rows:
-            _refuse(kind, 'provider inventory', 'capability is absent')
-        if rows[kind].get('status') == 'unavailable':
-            _refuse(kind, 'job', 'capability is unavailable')
-        requested.add(kinds[kind])
-    for identifier in sorted(requested):
-        if identifier not in inventory:
-            _refuse(identifier, 'provider inventory', 'provider is absent')
-    active = [inventory[i] for i in sorted(requested)]
-    writes: dict[str, list[tuple[str, str, str, str]]] = {}
-    sockets_used: dict[str, str] = {}
-    requirements: set[str] = set()
-    total = [0.0] * steps
-    effective = {}
-    features = (set(facts.get('features', ())) | requested | set(used_kinds)
-                | {f'kind={kind}' for kind in used_kinds})
-    external_ids = {provider.id for provider in providers}
-    for kind in sorted(set(used_kinds)):
-        if kinds[kind] not in external_ids:
-            continue  # Native validation retains its existing order and messages.
-        for pair in sorted(rows[kind].get('conflicts', ()), key=lambda item: (tuple(sorted(item['features'])),
-                json.dumps({**thaw(item), 'features': sorted(item['features'])}, sort_keys=True))):
-            first, second = sorted(pair['features'])
-            if first in features and second in features:
-                raise ValueError(f"{first} and {second}: {pair['reason']}; {pair['fix']}")
-    for p in active:
-        f = p.fields
-        for dependency in f.get('dependencies', ()):
-            if dependency not in requested:
-                _refuse(p.id, dependency, 'required contribution is absent')
-        for socket in f.get('sockets', ()):
-            if socket in EXCLUSIVE_SOCKETS:
-                if socket in sockets_used:
-                    _refuse(p.id, sockets_used[socket], f'two {socket} writers in one pass')
-                sockets_used[socket] = p.id
-        contexts = [(p.id, f.get('footprint'))]
-        contexts.extend((kind, rows[kind].get('footprint')) for kind in sorted(set(used_kinds)) if kinds[kind] == p.id)
-        provider_cost = [0.0] * steps
-        owned_writes = set()
-        owned_requirements, owned_refusals, hooks, classes = set(), set(), set(), set()
-        self_clocking = False
-        aggregate_limits = []
-        for origin, footprint in contexts:
-            if not isinstance(footprint, Mapping):
-                raise ValueError(f'{origin}: footprint required')
-            for banned in ('module_patches', 'class_patches', 'outside_scratch', 'http_dependency', 'environment_reads', 'user_folder_reads', 'noise_mask'):
-                if footprint.get(banned):
-                    _refuse(origin, banned, 'H3 forbids this patch or dependency')
-            for feature in footprint.get('refuses', ()):
-                if feature in features:
-                    _refuse(origin, feature, 'declared footprint refusal')
-                owned_refusals.add(feature)
-            for requirement in footprint.get('requirements', ()):
-                if requirement not in available_requirements:
-                    _refuse(origin, requirement, 'requirement is missing')
-                requirements.add(requirement)
-                owned_requirements.add(requirement)
-            for write in footprint.get('writes', ()):
-                surface, mode, scope = write['surface'], write['mode'], write.get('scope', 'global')
-                if not SURFACE.fullmatch(surface) or mode not in ('exclusive', 'additive', 'chain', 'single'):
-                    raise ValueError(f'{origin}: invalid footprint write {surface}')
-                if scope != 'global' and scope not in {branch['id'] for branch in facts.get('branches', ())}:
-                    _refuse(origin, scope, 'footprint branch is absent from the job')
-                identity = (surface, mode, scope)
-                if identity in owned_writes:
-                    continue
-                for other_surface, claims in writes.items():
-                    if not surfaces_overlap(surface, other_surface):
-                        continue
-                    for owner, other_origin, other_mode, other_scope in claims:
-                        if owner == p.id:
-                            continue
-                        if (scope == 'global' or other_scope == 'global' or scope == other_scope) and (mode != other_mode or mode in ('exclusive', 'single')):
-                            _refuse(p.id, owner, f'{origin} and {other_origin} have incompatible writes to {surface} and {other_surface}')
-                writes.setdefault(surface, []).append((p.id, origin, mode, scope))
-                owned_writes.add(identity)
-            cost = _cost(footprint.get('cost', 0), steps, origin)
-            own_limit = footprint.get('cost_limit')
-            if own_limit is not None and any(a > b for a, b in zip(cost, _cost(own_limit, steps, origin))):
-                _refuse(origin, f'{origin}.footprint.cost_limit', 'evaluations per step exceed footprint cost limit')
-            if footprint.get('aggregate_cost_limit') is not None:
-                aggregate_limits.append((origin, _cost(footprint['aggregate_cost_limit'], steps, origin)))
-            provider_cost = [a + b for a, b in zip(provider_cost, cost)]
-            hooks.update(footprint.get('runtime_hooks', ()))
-            classes.update(footprint.get('node_classes', ()))
-            self_clocking = self_clocking or footprint.get('self_clocking', False)
-        for origin, ceiling in aggregate_limits:
-            if any(a > b for a, b in zip(provider_cost, ceiling)):
-                _refuse(p.id, f'{origin}.footprint.aggregate_cost_limit', 'evaluations per step exceed aggregate cost limit')
-        resolve_provider_parameters(p.id, f, facts.get('parameters', {}).get(p.id, {}))
-        if f.get('admit') and p.admit is None:
-            _refuse(p.id, f['admit'], 'host has not resolved declared admit function')
-        if p.admit is not None:
-            reason = p.admit(facts)
-            if reason is not None:
-                _refuse(p.id, 'job', f'admit refused: {reason}')
-        total = [a + b for a, b in zip(total, provider_cost)]
-        effective[p.id] = {'writes': [{'surface': surface, 'mode': mode, 'scope': scope}
-                                     for surface, mode, scope in sorted(owned_writes)],
-                           'requirements': sorted(owned_requirements), 'refuses': sorted(owned_refusals),
-                           'cost': provider_cost, 'runtime_hooks': sorted(hooks),
-                           'node_classes': sorted(classes), 'self_clocking': self_clocking}
-    # Native node rows retain pins and conditions, rather than conflating discovery
-    # with requirements of an actual emitted graph.
-    nodes = [thaw(node) for p in active for node in p.fields.get('nodes', ())]
-    if any(p.fields.get('mask_claims') for p in active) and 'masked_edit' not in requirement_conditions:
-        # Source-free claims need H3's paired writer; a masked-edit request
-        # restricts its existing pre-writer wires and keeps their native pins.
-        nodes.extend(thaw(row) for row in limits['edit']['node_requirements']
-                     if row.get('when') == 'masked_edit_audio_mask')
-    for kind in sorted(set(used_kinds) | set(limits)):
-        for requirement in rows[kind].get('node_requirements', ()):
-            condition = requirement.get('when')
-            # Native graph conditions also cover implicit lowering, such as a
-            # placed still with no authored edit grants. External capabilities
-            # remain used-only; an unused provider contributes no requirements.
-            selected_requirement = (condition in requirement_conditions if condition is not None
-                                    else kind in used_kinds)
-            if selected_requirement and requirement not in nodes:
-                nodes.append(requirement)
-    if libraries:
-        library_schema = json.loads((Path(__file__).resolve().parents[1] / 'extensions/points/library.schema.json').read_text())
-        validator = jsonschema.Draft202012Validator(library_schema)
-        for library in libraries:
-            try:
-                validator.validate(thaw(library['fields']))
-            except jsonschema.ValidationError as exc:
-                raise ValueError(f"{library['id']}: invalid library metadata: {exc.message}") from None
-    providers_document = [{'id': p.id, 'api': p.api, 'provenance': p.provenance, 'fields': p.fields}
-                          for p in sorted(inventory.values(), key=lambda p: p.id)]
-    operations = operation_index({'providers': providers_document, 'capabilities': rows})
-    document = freeze({'api': API_VERSION, 'capabilities': rows, 'operations': operations,
-        **({'libraries': sorted(libraries, key=lambda row: row['id'])} if libraries else {}),
-        'providers': providers_document,
-        'selected': sorted(requested), 'used_kinds': sorted(set(used_kinds)),
-        'job_facts': facts, 'requirement_conditions': sorted(set(requirement_conditions)),
-        'requirements': sorted(requirements), 'node_requirements': sorted(nodes, key=lambda r: json.dumps(r, sort_keys=True)),
-        'model_requirements': [model for p in active for model in p.fields.get('models', ())],
-        'cost': total, 'footprints': effective, 'combination_status': 'untested'})
-    encoded = json.dumps(thaw(document), sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-    return ContributionSnapshot(document, hashlib.sha256(encoded).hexdigest())
+        validate_provider_occurrences(provider.id, thaw(provider.fields))
+    return _canonical_assemble_snapshot(
+        limits, providers, selected=selected, used_kinds=used_kinds, job_facts=job_facts,
+        available_requirements=available_requirements, admitted_actions=admitted_actions,
+        requirement_conditions=requirement_conditions, native_models=native_models,
+        native_host_lock_identity=native_host_lock_identity, native_runtime=native_runtime,
+        native_workflow_sources=native_workflow_sources, libraries=libraries,
+        point_dir=POINT_DIR, native_pack_id='steerable_motion', operations_hook=operation_index)
 
 
 @dataclass(frozen=True)
