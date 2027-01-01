@@ -18,9 +18,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
-import jsonschema
 from astrid.core.pack.provider_admission import (
     API_VERSION,
+    assemble_snapshot as _canonical_assemble_snapshot,
     COMPILER_PORTS,
     EXCLUSIVE_SOCKETS,
     QUALIFIED,
@@ -78,210 +78,26 @@ def assemble_snapshot(
     ``selected`` identifies requested providers, while discovery retains all
     admitted metadata. Requirement conditions are explicit facts from H3's
     existing arrangement analysis, not inferred from a kind's mere presence.
+
+    Nothing is admitted here (149 ``MOD-5b``): this is the pack's own name for
+    what ``astrid.core.pack.provider_admission`` decides, told that the native
+    inventory ``limits`` carries belongs to ``steerable_motion`` and handed this
+    pack's ``operation_index`` for the document's ``operations`` key.
+
+    The one rule kept here is the pack's own occurrence contract: the hook
+    indexes the admitted capabilities, so it cannot see a declaration naming a
+    capability its own provider never declared, or one provider declaring the
+    same operation twice. Every other refusal is the authority's.
     """
-    facts = freeze(job_facts or {})
-    steps = facts.get('steps', 1)
-    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
-        raise ValueError('job.steps must be a positive integer')
-    rows = thaw(freeze(limits))
-    schema = _POINT_SCHEMA
-    inventory: dict[str, ProviderContribution] = {
-        f'steerable_motion.{kind.lower()}': ProviderContribution(f'steerable_motion.{kind.lower()}', API_VERSION,
-            {'pack': 'steerable_motion', 'version': '1', 'digest': hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()},
-            {'sockets': [], 'footprint': {'writes': [], 'requirements': [], 'refuses': [], 'cost': 0},
-             'capabilities': {kind: row},
-             **({'models': native_models, 'runtime': native_runtime or {}, 'host_lock_identity': native_host_lock_identity or {}, 'workflow_sources': native_workflow_sources or {}} if kind == 'settings' else {})})
-        for kind, row in rows.items()
-    }
-    kinds: dict[str, str] = {k: f'steerable_motion.{k.lower()}' for k in rows}
-    seen = set(inventory)
     for provider in sorted(providers, key=lambda value: value.id):
-        if provider.id in seen:
-            _refuse(provider.id, provider.id, 'duplicate contribution id')
-        seen.add(provider.id)
-    for p in sorted(providers, key=lambda p: p.id):
-        if not QUALIFIED.fullmatch(p.id):
-            raise ValueError(f'{p.id}: expected a qualified provider id')
-        if p.id in inventory or p.id in kinds.values():
-            _refuse(p.id, p.id, 'duplicate contribution id')
-        if type(p.api) is not int or p.api != API_VERSION:
-            raise ValueError(f'{p.id}: unsupported H3 contribution API {p.api}; use {API_VERSION}')
-        provenance = p.provenance
-        if (not isinstance(provenance, Mapping)
-                or provenance.get('pack') != p.id.split('.', 1)[0]
-                or not isinstance(provenance.get('version'), str) or not provenance['version'].strip()
-                or not isinstance(provenance.get('digest'), str)
-                or re.fullmatch(r'(?:[0-9a-f]{12}|[0-9a-f]{64})', provenance['digest']) is None):
-            raise ValueError(f'{p.id}: provenance must match its pack and carry a string version and SHA256 digest (registry 12 hex or full 64 hex)')
-        try:
-            jsonschema.Draft202012Validator(schema, format_checker=jsonschema.FormatChecker()).validate(thaw(p.fields))
-            _local_schema(p.fields['parameters_schema'], p.id)
-            jsonschema.Draft202012Validator.check_schema(thaw(p.fields['parameters_schema']))
-        except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
-            location = '.'.join(str(part) for part in exc.path)
-            raise ValueError(f'{p.id}: invalid H3 contribution at {location}: {exc.message}') from None
-        validate_provider_occurrences(p.id, thaw(p.fields))
-        sockets = p.fields.get('sockets', ())
-        if len(set(sockets)) != len(sockets) or any(s not in SOCKETS for s in sockets):
-            raise ValueError(f'{p.id}: invalid sockets')
-        validate_lowering_records(p.id, p.fields)
-        for action in p.fields.get('actions', ()):
-            if action.split('.', 1)[0] != p.provenance['pack']:
-                _refuse(p.id, action, 'preprocessing action must belong to its provider pack')
-            if action not in admitted_actions:
-                _refuse(p.id, action, 'preprocessing action is absent or unadmitted')
-        for kind, row in p.fields.get('capabilities', {}).items():
-            if not QUALIFIED.fullmatch(kind):
-                raise ValueError(f'{p.id}: capability {kind} must be qualified')
-            if kind in kinds:
-                _refuse(p.id, kinds[kind], f'duplicate capability {kind}')
-            kinds[kind] = p.id
-            rows[kind] = thaw(row)
-        inventory[p.id] = p
-    validate_pair_provenance(rows)
-    requested = set(selected)
-    for kind in used_kinds:
-        if kind not in rows:
-            _refuse(kind, 'provider inventory', 'capability is absent')
-        if rows[kind].get('status') == 'unavailable':
-            _refuse(kind, 'job', 'capability is unavailable')
-        requested.add(kinds[kind])
-    for identifier in sorted(requested):
-        if identifier not in inventory:
-            _refuse(identifier, 'provider inventory', 'provider is absent')
-    active = [inventory[i] for i in sorted(requested)]
-    writes: dict[str, list[tuple[str, str, str, str]]] = {}
-    sockets_used: dict[str, str] = {}
-    requirements: set[str] = set()
-    total = [0.0] * steps
-    effective = {}
-    features = (set(facts.get('features', ())) | requested | set(used_kinds)
-                | {f'kind={kind}' for kind in used_kinds})
-    external_ids = {provider.id for provider in providers}
-    for kind in sorted(set(used_kinds)):
-        if kinds[kind] not in external_ids:
-            continue  # Native validation retains its existing order and messages.
-        for pair in sorted(rows[kind].get('conflicts', ()), key=lambda item: (tuple(sorted(item['features'])),
-                json.dumps({**thaw(item), 'features': sorted(item['features'])}, sort_keys=True))):
-            first, second = sorted(pair['features'])
-            if first in features and second in features:
-                raise ValueError(f"{first} and {second}: {pair['reason']}; {pair['fix']}")
-    for p in active:
-        f = p.fields
-        for dependency in f.get('dependencies', ()):
-            if dependency not in requested:
-                _refuse(p.id, dependency, 'required contribution is absent')
-        for socket in f.get('sockets', ()):
-            if socket in EXCLUSIVE_SOCKETS:
-                if socket in sockets_used:
-                    _refuse(p.id, sockets_used[socket], f'two {socket} writers in one pass')
-                sockets_used[socket] = p.id
-        contexts = [(p.id, f.get('footprint'))]
-        contexts.extend((kind, rows[kind].get('footprint')) for kind in sorted(set(used_kinds)) if kinds[kind] == p.id)
-        provider_cost = [0.0] * steps
-        owned_writes = set()
-        owned_requirements, owned_refusals, hooks, classes = set(), set(), set(), set()
-        self_clocking = False
-        aggregate_limits = []
-        for origin, footprint in contexts:
-            if not isinstance(footprint, Mapping):
-                raise ValueError(f'{origin}: footprint required')
-            for banned in ('module_patches', 'class_patches', 'outside_scratch', 'http_dependency', 'environment_reads', 'user_folder_reads', 'noise_mask'):
-                if footprint.get(banned):
-                    _refuse(origin, banned, 'H3 forbids this patch or dependency')
-            for feature in footprint.get('refuses', ()):
-                if feature in features:
-                    _refuse(origin, feature, 'declared footprint refusal')
-                owned_refusals.add(feature)
-            for requirement in footprint.get('requirements', ()):
-                if requirement not in available_requirements:
-                    _refuse(origin, requirement, 'requirement is missing')
-                requirements.add(requirement)
-                owned_requirements.add(requirement)
-            for write in footprint.get('writes', ()):
-                surface, mode, scope = write['surface'], write['mode'], write.get('scope', 'global')
-                if not SURFACE.fullmatch(surface) or mode not in ('exclusive', 'additive', 'chain', 'single'):
-                    raise ValueError(f'{origin}: invalid footprint write {surface}')
-                if scope != 'global' and scope not in {branch['id'] for branch in facts.get('branches', ())}:
-                    _refuse(origin, scope, 'footprint branch is absent from the job')
-                identity = (surface, mode, scope)
-                if identity in owned_writes:
-                    continue
-                for other_surface, claims in writes.items():
-                    if not surfaces_overlap(surface, other_surface):
-                        continue
-                    for owner, other_origin, other_mode, other_scope in claims:
-                        if owner == p.id:
-                            continue
-                        if (scope == 'global' or other_scope == 'global' or scope == other_scope) and (mode != other_mode or mode in ('exclusive', 'single')):
-                            _refuse(p.id, owner, f'{origin} and {other_origin} have incompatible writes to {surface} and {other_surface}')
-                writes.setdefault(surface, []).append((p.id, origin, mode, scope))
-                owned_writes.add(identity)
-            cost = _cost(footprint.get('cost', 0), steps, origin)
-            own_limit = footprint.get('cost_limit')
-            if own_limit is not None and any(a > b for a, b in zip(cost, _cost(own_limit, steps, origin))):
-                _refuse(origin, f'{origin}.footprint.cost_limit', 'evaluations per step exceed footprint cost limit')
-            if footprint.get('aggregate_cost_limit') is not None:
-                aggregate_limits.append((origin, _cost(footprint['aggregate_cost_limit'], steps, origin)))
-            provider_cost = [a + b for a, b in zip(provider_cost, cost)]
-            hooks.update(footprint.get('runtime_hooks', ()))
-            classes.update(footprint.get('node_classes', ()))
-            self_clocking = self_clocking or footprint.get('self_clocking', False)
-        for origin, ceiling in aggregate_limits:
-            if any(a > b for a, b in zip(provider_cost, ceiling)):
-                _refuse(p.id, f'{origin}.footprint.aggregate_cost_limit', 'evaluations per step exceed aggregate cost limit')
-        resolve_provider_parameters(p.id, f, facts.get('parameters', {}).get(p.id, {}))
-        if f.get('admit') and p.admit is None:
-            _refuse(p.id, f['admit'], 'host has not resolved declared admit function')
-        if p.admit is not None:
-            reason = p.admit(facts)
-            if reason is not None:
-                _refuse(p.id, 'job', f'admit refused: {reason}')
-        total = [a + b for a, b in zip(total, provider_cost)]
-        effective[p.id] = {'writes': [{'surface': surface, 'mode': mode, 'scope': scope}
-                                     for surface, mode, scope in sorted(owned_writes)],
-                           'requirements': sorted(owned_requirements), 'refuses': sorted(owned_refusals),
-                           'cost': provider_cost, 'runtime_hooks': sorted(hooks),
-                           'node_classes': sorted(classes), 'self_clocking': self_clocking}
-    # Native node rows retain pins and conditions, rather than conflating discovery
-    # with requirements of an actual emitted graph.
-    nodes = [thaw(node) for p in active for node in p.fields.get('nodes', ())]
-    if any(p.fields.get('mask_claims') for p in active) and 'masked_edit' not in requirement_conditions:
-        # Source-free claims need H3's paired writer; a masked-edit request
-        # restricts its existing pre-writer wires and keeps their native pins.
-        nodes.extend(thaw(row) for row in limits['edit']['node_requirements']
-                     if row.get('when') == 'masked_edit_audio_mask')
-    for kind in sorted(set(used_kinds) | set(limits)):
-        for requirement in rows[kind].get('node_requirements', ()):
-            condition = requirement.get('when')
-            # Native graph conditions also cover implicit lowering, such as a
-            # placed still with no authored edit grants. External capabilities
-            # remain used-only; an unused provider contributes no requirements.
-            selected_requirement = (condition in requirement_conditions if condition is not None
-                                    else kind in used_kinds)
-            if selected_requirement and requirement not in nodes:
-                nodes.append(requirement)
-    if libraries:
-        library_schema = json.loads((Path(__file__).resolve().parents[1] / 'extensions/points/library.schema.json').read_text())
-        validator = jsonschema.Draft202012Validator(library_schema)
-        for library in libraries:
-            try:
-                validator.validate(thaw(library['fields']))
-            except jsonschema.ValidationError as exc:
-                raise ValueError(f"{library['id']}: invalid library metadata: {exc.message}") from None
-    providers_document = [{'id': p.id, 'api': p.api, 'provenance': p.provenance, 'fields': p.fields}
-                          for p in sorted(inventory.values(), key=lambda p: p.id)]
-    operations = operation_index({'providers': providers_document, 'capabilities': rows})
-    document = freeze({'api': API_VERSION, 'capabilities': rows, 'operations': operations,
-        **({'libraries': sorted(libraries, key=lambda row: row['id'])} if libraries else {}),
-        'providers': providers_document,
-        'selected': sorted(requested), 'used_kinds': sorted(set(used_kinds)),
-        'job_facts': facts, 'requirement_conditions': sorted(set(requirement_conditions)),
-        'requirements': sorted(requirements), 'node_requirements': sorted(nodes, key=lambda r: json.dumps(r, sort_keys=True)),
-        'model_requirements': [model for p in active for model in p.fields.get('models', ())],
-        'cost': total, 'footprints': effective, 'combination_status': 'untested'})
-    encoded = json.dumps(thaw(document), sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-    return ContributionSnapshot(document, hashlib.sha256(encoded).hexdigest())
+        validate_provider_occurrences(provider.id, thaw(provider.fields))
+    return _canonical_assemble_snapshot(
+        limits, providers, selected=selected, used_kinds=used_kinds, job_facts=job_facts,
+        available_requirements=available_requirements, admitted_actions=admitted_actions,
+        requirement_conditions=requirement_conditions, native_models=native_models,
+        native_host_lock_identity=native_host_lock_identity, native_runtime=native_runtime,
+        native_workflow_sources=native_workflow_sources, libraries=libraries,
+        point_dir=POINT_DIR, native_pack_id='steerable_motion', operations_hook=operation_index)
 
 
 @dataclass(frozen=True)
