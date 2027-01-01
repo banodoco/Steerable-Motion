@@ -23,7 +23,7 @@ from .request_v2 import (
     read_prepared_request,
     v1_native_settings,
 )
-from h3.timing import plan_continuation
+from h3.timing import plan_continuation, temporal_group_span
 
 _PROFILE_ID = "steerable_motion.native.v2"
 
@@ -278,6 +278,37 @@ def _v1_native_settings(overrides: Mapping[str, Any]) -> dict[str, Any]:
 _MASK_CHANNEL = "red"
 
 
+def _raster_cells(frames: int) -> list[tuple[int, int]]:
+    """Return the canonical ``1,4,4,4,4`` temporal cells covering ``frames`` frames.
+
+    A grant raster holds one frame per delivered canvas frame at the start of the
+    sampled run, so its last cell may be shorter than the run's own cell; the run
+    padding beyond it belongs to the graph and is never granted here.
+    """
+    cells: list[tuple[int, int]] = []
+    start = 0
+    while start < frames:
+        stop = min(temporal_group_span(start)[1], frames)
+        cells.append((start, stop))
+        start = stop
+    return cells
+
+
+def _cell_aligned_window(during: tuple[int, int], *, frames: int) -> tuple[int, int]:
+    """Widen an authored edit window to the temporal cells the sampler can hold.
+
+    The pinned node reduces ``source_mask`` with ``max`` over each canonical cell,
+    so a window boundary inside a cell is not representable: the raster the
+    sampler receives carries the whole boundary cell, and the emitted window says
+    so instead of leaving the node to widen it silently.
+    """
+    start, end = during
+    cells = _raster_cells(frames)
+    return (min((cell[0] for cell in cells if cell[1] > start), default=start),
+            max((cell[1] for cell in cells if cell[0] < end), default=end))
+
+
+
 def _bounded_edit_mask(path: Path, *, kind: str, frames: int, during: tuple[int, int], destination: Path) -> Path:
     """Bound spatial permissions to the edit interval before the existing loader.
 
@@ -303,7 +334,15 @@ def _bounded_edit_mask(path: Path, *, kind: str, frames: int, during: tuple[int,
 
 
 def _combined_strength_mask(grants: list[tuple[Path, str, tuple[int, int], float, str]], *, frames: int, destination: Path, size: tuple[int, int]) -> Path:
-    """Rasterize max grant strength at 8-bit precision into a lossless video."""
+    """Rasterize group-constant ``max`` grant permission into a lossless video.
+
+    The pinned node reduces ``source_mask`` over each canonical ``1,4,4,4,4``
+    temporal cell with ``max``, so a per-frame raster would let one granted frame
+    of a cell reopen the neighbouring frames the creator never granted. Every cell
+    is therefore pooled by ``max`` and the pooled cell is written back across all
+    of its frames: the kept reducer is an identity, and the emitted raster is
+    exactly the permission the sampler applies.
+    """
     from PIL import Image, ImageChops
 
     ffmpeg = shutil.which("ffmpeg")
@@ -329,40 +368,45 @@ def _combined_strength_mask(grants: list[tuple[Path, str, tuple[int, int], float
             "-threads", "1", "-level", "3", "-pix_fmt", "gray", str(output)], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     survived = [False] * len(grants)
     try:
-        for frame in range(frames):
-            combined = Image.new("L", size)
-            for index, (path, kind, (start, end), strength, name) in enumerate(grants):
-                if kind == "video":
-                    reader = readers[index]
-                    if reader is None or reader.stdout is None:
-                        raise CompilationError(f"grant {name} mask reader is unavailable")
-                    data = reader.stdout.read(width * height * 3)
-                    if len(data) != width * height * 3:
-                        raise CompilationError(f"grant {name} mask video is short or has the wrong dimensions")
-                    if not data[::3] == data[1::3] == data[2::3]:
-                        raise CompilationError(f"grant {name} mask video frame {frame}: Color mask channels disagree")
-                    support = Image.frombytes("RGB", size, data).getchannel("R")
-                    if any(value not in (0, 255) for _, value in support.getcolors(maxcolors=256)):
-                        raise CompilationError(f"grant {name} mask red permission must be binary (0 or 255)")
-                else:
-                    support = static[index]
-                if not start <= frame < end or strength == 0:
-                    continue
-                weight = support.point(lambda pixel: round(pixel * strength)) if writer else support
-                if not survived[index]:
-                    # The pinned node samples bilinearly with align_corners=False
-                    # at 16x reduction: each token samples these four centres.
-                    pixels = weight.tobytes()
-                    survived[index] = any(
-                        any(pixels[(y + dy) * width + 7 + dx:(y + dy + 1) * width:16])
-                        for y in range(7, height - 1, 16) for dy in (0, 1) for dx in (0, 1)
-                    )
-                if writer:
-                    combined = ImageChops.lighter(combined, weight)
+        for start, stop in _raster_cells(frames):
+            cell = Image.new("L", size)
+            for frame in range(start, stop):
+                for index, (path, kind, (first, last), strength, name) in enumerate(grants):
+                    if kind == "video":
+                        reader = readers[index]
+                        if reader is None or reader.stdout is None:
+                            raise CompilationError(f"grant {name} mask reader is unavailable")
+                        data = reader.stdout.read(width * height * 3)
+                        if len(data) != width * height * 3:
+                            raise CompilationError(f"grant {name} mask video is short or has the wrong dimensions")
+                        if not data[::3] == data[1::3] == data[2::3]:
+                            raise CompilationError(f"grant {name} mask video frame {frame}: Color mask channels disagree")
+                        support = Image.frombytes("RGB", size, data).getchannel("R")
+                        if any(value not in (0, 255) for _, value in support.getcolors(maxcolors=256)):
+                            raise CompilationError(f"grant {name} mask red permission must be binary (0 or 255)")
+                    else:
+                        support = static[index]
+                    if not first <= frame < last or strength == 0:
+                        continue
+                    # The raster is checked at the strength the sampler applies, so
+                    # a grant too faint to survive 8-bit quantization is refused
+                    # rather than silently shipped as an empty permission.
+                    weight = support.point(lambda pixel: round(pixel * strength))
+                    if not survived[index]:
+                        # The pinned node samples bilinearly with align_corners=False
+                        # at 16x reduction: each token samples these four centres.
+                        pixels = weight.tobytes()
+                        survived[index] = any(
+                            any(pixels[(y + dy) * width + 7 + dx:(y + dy + 1) * width:16])
+                            for y in range(7, height - 1, 16) for dy in (0, 1) for dx in (0, 1)
+                        )
+                    cell = ImageChops.lighter(cell, weight)
             if writer:
                 if writer.stdin is None:
                     raise CompilationError("regions per pass: mask writer is unavailable")
-                writer.stdin.write(combined.tobytes())
+                # Broadcast the pooled cell across its own frames: the max reducer
+                # then has nothing left to lift.
+                writer.stdin.write(cell.tobytes() * (stop - start))
             elif grants[0][1] != "video" and (survived[0] or grants[0][3] == 0):
                 break
         if writer:
@@ -537,7 +581,8 @@ def _prepare_source_grants(request: H3Request, assets: Mapping[str, Path], desti
         mask_path, mask_kind, _, _, _ = grant_masks[0]
     if (len(grant_masks) == 1 or static_union) and during != (0, frame_load_cap):
         mask_path = _bounded_edit_mask(mask_path, kind=mask_kind, frames=frame_load_cap,
-                                       during=during, destination=destination)
+                                       during=_cell_aligned_window(during, frames=frame_load_cap),
+                                       destination=destination)
         mask_kind = "video"
         # Validate the exact transformed bytes that the managed graph receives.
         _combined_strength_mask([(mask_path, mask_kind, (0, frame_load_cap), sampler_strength, grant_masks[0][4])],

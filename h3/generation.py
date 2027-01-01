@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Mapping, TypedDict
 
 from .engine_facts import facts
-from .timing import ContinuationTiming, frame_index, plan_continuation, smallest_h3_run_at_least
+from .timing import (ContinuationTiming, frame_index, plan_continuation, smallest_h3_run_at_least,
+                     temporal_group_span)
 
 
 class _BuilderSlotValues(TypedDict):
@@ -740,12 +741,12 @@ def generation_timing(duration: Fraction | int | float) -> dict[str, Any]:
 
 
 def still_chunk(frame: int) -> list[int]:
-    """Return the complete H3 1,4,4,4,4 time chunk containing a frame."""
-    if type(frame) is not int or frame < 0:
-        raise ValueError("a still frame must be a non-negative integer")
-    cycle, offset = divmod(frame, 17)
-    first = cycle * 17 if offset == 0 else cycle * 17 + 1 + (offset - 1) // 4 * 4
-    return [first, first + (1 if offset == 0 else 4)]
+    """Return the complete H3 1,4,4,4,4 time chunk containing a frame.
+
+    The canonical group arithmetic has one home in ``h3.timing``; this name is
+    the still-placement view of it, so a chunk and a latent cell never disagree.
+    """
+    return list(temporal_group_span(frame))
 
 
 def still_frame_mask(stills: list[Mapping[str, Any]], *, raw_frames: int) -> list[float]:
@@ -1189,14 +1190,39 @@ def _apply_socket_lowerings(assembly: Mapping[str, Any], socket: str, values: Ma
 
 
 def _socket_mask_values(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
-    """Share the provider multipliers between emitted masks and their evidence."""
+    """Project one stream's restrictive claims onto the mask grid its sampler uses.
+
+    No claim ever grants permission: an unclaimed frame stays one, and a claim can
+    only lower the frames it covers. Claims on one frame combine by ``min`` (the
+    most restrictive holds), never by multiplying.
+
+    Video claims are then pooled to each canonical ``1,4,4,4,4`` temporal latent
+    cell by ``min`` and the pooled cell is broadcast back across every frame of
+    its group, so the kept ``H3V2VGranularFractionalDenoise``
+    ``mask_temporal_reduce="max"`` reducer is an identity on the emitted mask: a
+    granted neighbour, or a grant maximum of its own, can never reopen a frame a
+    claim holds. The audio stream has its own 40 Hz tick grid and no temporal
+    reducer here, so it keeps per-frame restrictions.
+    """
     claims = [claim for claim in assembly.get('mask_claims', ()) if claim['stream'] == stream]
     if not claims:
         return None
-    values = [1.0] * frames
+    spans = []
     for claim in claims:
-        for index in range(*claim['interval']):
-            values[index] *= claim['strength']
+        start, end = claim['interval']
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= frames:
+            raise ValueError(
+                f"provider mask claim on {stream} covers frames [{start}, {end}) outside the "
+                f"sampled run of {frames} frames")
+        spans.append((start, end, float(claim['strength'])))
+    if stream == 'video':
+        from h3.masks import project_latent_grid
+
+        return list(project_latent_grid(frames=frames, holds=spans).raster)
+    values = [1.0] * frames
+    for start, end, strength in spans:
+        for index in range(start, end):
+            values[index] = min(values[index], strength)
     return values
 
 

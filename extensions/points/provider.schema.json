@@ -1066,7 +1066,7 @@
     "mask_claim": {
       "type": "object",
       "additionalProperties": false,
-      "description": "A multiplicative restriction of H3-owned sampler strength. during names a mask_time parameter in frame space. Values outside the interval stay 1; claims multiply and cannot grant permission. H3 applies the result before its mask writer.",
+      "description": "A restriction of H3-owned sampler strength, never a grant. during names a mask_time parameter in frame space. Frames outside the interval stay 1; claims covering one frame combine by minimum, and the combined restriction is pooled onto the sampler's own mask grid by minimum, so no claim maximum, grant maximum or temporal grouping can reopen a frame a claim holds. H3 applies the result before its mask writer.",
       "properties": {
         "stream": {
           "enum": [
@@ -1090,6 +1090,11 @@
               "minLength": 1
             }
           ]
+        },
+        "reduction": {
+          "const": "min",
+          "default": "min",
+          "description": "The canonical combination for restrictive claims; no other operator is admitted."
         }
       },
       "required": [
