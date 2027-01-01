@@ -111,14 +111,16 @@
             "properties": {
               "surface": {
                 "type": "string",
-                "pattern": "^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+)$"
+                "pattern": "^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+|optimized_attention_override)$"
               },
               "mode": {
                 "enum": [
                   "exclusive",
                   "additive",
                   "chain",
-                  "single"
+                  "single",
+                  "pull",
+                  "share"
                 ]
               },
               "scope": {
@@ -408,14 +410,16 @@
                   "properties": {
                     "surface": {
                       "type": "string",
-                      "pattern": "^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+)$"
+                      "pattern": "^(wrapper:[^/]+/.+|object_patch:.+|patch_replace:.+|weights:.+|denoise_mask_fn|forward_hook:.+|optimized_attention_override)$"
                     },
                     "mode": {
                       "enum": [
                         "exclusive",
                         "additive",
                         "chain",
-                        "single"
+                        "single",
+                        "pull",
+                        "share"
                       ]
                     },
                     "scope": {

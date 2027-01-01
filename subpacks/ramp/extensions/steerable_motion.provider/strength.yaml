@@ -1,10 +1,12 @@
 # SM-6 strict RAMP provider: pack `ramp`.
 #
 # One host operation, `reference.strength@1`, implemented by the pinned WAS RAMP
-# nodes. The pack-owned adapter owns one exclusive `optimized_attention_override`
-# surface after the stock ModelAttentionBackend and applies exactly one anchor
-# list per active pass. Admission is metadata-only: no provider code is imported
-# to list, admit or bind a job.
+# nodes. RAMP writes nothing raw: the pack-owned adapter compiles RAMP's own curve
+# to a gain and declares it as one `ramp.share` term on the host's canonical
+# `attention` resource, through the broker the step publishes on
+# `transformer_options['attention_broker']`, and applies exactly one anchor list
+# per active pass. Admission is metadata-only: no provider code is imported to
+# list, admit or bind a job.
 api: 1
 version: "0.1.0"
 status: experimental
@@ -49,8 +51,15 @@ parameters_schema:
 clocks: {}
 footprint:
   writes:
-  - {surface: "wrapper:diffusion_model/optimized_attention_override", mode: exclusive, scope: global}
-  - {surface: "patch_replace:dit/double_block", mode: chain, scope: global}
+  # RAMP's primitive, in the host's own vocabulary: the one canonical `attention`
+  # resource (`provider_admission.ATTENTION_SURFACE`), through the broker's `share`
+  # verb. The retired raw path — an exclusive
+  # `wrapper:diffusion_model/optimized_attention_override` chained onto
+  # `patch_replace:dit/double_block` — is gone, so nothing parallel to the broker
+  # survives. The `multiplier` scale compiles to the broker's additive `pull`, which
+  # admission composes unconditionally and never orders, so this one row is RAMP's
+  # whole declared claim at either scale.
+  - {surface: optimized_attention_override, mode: share, scope: global}
   requirements: []
   refuses: []
   cost: 0
@@ -65,9 +74,9 @@ capabilities:
     shared_fields: {}
     params: {}
     limits:
-      reason: One apply per active pass; a missing span, a skipped block, an unexpected mask or a silent fallback is refused rather than approximated.
+      reason: One apply per active pass; a missing span, an unexpected mask or a silent fallback is refused rather than approximated.
       scope: Per-reference attention mass on the pinned H3 layout; the widened fallback is multiplier-only and never selected silently.
-      footprint_status: Source-predicted exclusive override surface; unmeasured on hardware.
+      footprint_status: Declares the one canonical attention resource through the host broker; the raw override write and its block replacement are retired, not parked. Unmeasured on hardware.
     conflicts: []
     node_requirements: []
     status: compiles
@@ -75,7 +84,7 @@ capabilities:
     source_ref: Plan 140 SM-6 strict RAMP adapter (WASasquatch/ramp-comfyui bdb2ecc7)
     footprint:
       writes:
-      - {surface: "wrapper:diffusion_model/optimized_attention_override", mode: exclusive, scope: global}
+      - {surface: optimized_attention_override, mode: share, scope: global}
       requirements: []
       refuses: []
       cost: 0

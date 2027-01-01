@@ -10,14 +10,17 @@ sampling pass. It enforces the strict contract the card names:
   references;
 * **paths** — the chosen attention path is one the pinned backend advertises, and
   a silent fall to the widened form is refused unless it was explicitly allowed;
-* **coverage** — every non-neutral anchor's keys are covered by the emitted plan,
-  and the pass patches every block of the sequence;
+* **coverage** — every non-neutral anchor's keys are covered by the emitted plan;
+* **the broker declaration** — the contribution declares RAMP's one ``ramp.share``
+  term on the host's canonical ``attention`` resource and nothing raw: a raw
+  ``optimized_attention_override`` write or a ``patch_replace:dit/double_block``
+  chain is refused, so no path parallel to the broker survives;
 * **manifest discipline** — the contribution must match its independent node pin,
   publish the one operation RAMP implements and carry the one ``MODEL → MODEL``
   lowering;
 * **one apply per active pass** — a second Apply RAMP in one pass is refused;
-* **refusals** — a missing span, a skipped block, an unexpected mask or a
-  fallback is refused rather than approximated;
+* **refusals** — a missing span, an unexpected mask or a fallback is refused
+  rather than approximated;
 * **bounded evidence** — the plan reports counts, the chosen path and a digest,
   never a tensor dump.
 
@@ -39,15 +42,39 @@ HERE = Path(__file__).resolve().parent
 NODE_SOURCE = HERE / "node-source.json"
 CONTRIBUTION = HERE / "extensions/steerable_motion.provider/strength.yaml"
 
-# The one surface RAMP owns exclusively, and the block patch it chains onto.
-OVERRIDE_SURFACE = "wrapper:diffusion_model/optimized_attention_override"
-BLOCK_SURFACE = "patch_replace:dit/double_block"
+#: The one canonical ``attention`` resource, as the host's own write grammar spells
+#: it (``astrid.core.pack.provider_admission.ATTENTION_SURFACE`` and the point
+#: schema's surface pattern): the single surface whose resource is ``attention``.
+#: RAMP declares its share here, through the broker, and installs nothing itself.
+ATTENTION_SURFACE = "optimized_attention_override"
+#: RAMP's own share scale, as the host's verb (``ramp_paths.VERBS``).
+BROKER_VERB = rp.VERBS["share"]
+#: The raw surfaces RAMP's retired path reached: the override slot installed as a
+#: wrapper, and the ``dit/double_block`` replacement it chained onto. A
+#: contribution declaring either is refused: nothing parallel to the broker
+#: survives, and a parallel raw path is not tolerated beside the primitive.
+RAW_ATTENTION_SURFACES = ("wrapper:diffusion_model/optimized_attention_override",
+                           "patch_replace:dit/double_block")
 APPLY_ANCHOR = "before_sample"
 APPLY_CLASS = "WASApplyRamp"
 ANCHOR_CLASS = "WASRampReference"
 OPERATION = "reference.strength"
 OPERATION_VERSION = 1
 QUALIFIED_KIND = "ramp.strength"
+
+
+def is_raw_attention_surface(surface: str) -> bool:
+    """True for a surface RAMP's retired raw path reached on the attention rows.
+
+    The canonical ``attention`` resource is the one surface RAMP declares, through
+    the broker. Everything else that reaches those rows is raw: the override slot
+    named as a wrapper or an object patch, and the ``dit/double_block``
+    replacement RAMP used to chain onto — in any of its index spellings, since the
+    host reads ``double_block/*`` and ``double_block/3`` as the same rows.
+    """
+    if surface == ATTENTION_SURFACE:
+        return False
+    return ATTENTION_SURFACE in surface or surface.partition(":")[2].startswith("dit/double_block")
 
 
 class RampAdapterError(ValueError):
@@ -61,14 +88,12 @@ class SamplingPass:
     ``segments`` is the packed H3 layout, ``signature`` its
     ``(text_len, latent_t, lat_h, lat_w, audio_t)`` shape, ``refs`` the
     conditioning's reference blocks and ``tags`` the prompt's token tags.
-    ``blocks`` is the number of diffusion double blocks the wrapper patches.
     """
 
     segments: tuple
     signature: tuple
     refs: tuple
     tags: object = None
-    blocks: int = 1
     progress: float = 0.0
     uncond: bool = False
 
@@ -82,7 +107,6 @@ class RampEvidence:
     columns: int
     covered_keys: int
     total_keys: int
-    blocks: int
     fallback: bool
     digest: str
 
@@ -93,7 +117,6 @@ class RampEvidence:
             "columns": self.columns,
             "covered_keys": self.covered_keys,
             "total_keys": self.total_keys,
-            "blocks": self.blocks,
             "fallback": self.fallback,
             "digest": self.digest,
         }
@@ -129,12 +152,13 @@ class RampAdapter:
         self.kind = kind
         self.patched = bool(patched)
         self._applied = False
+        self._rows = {}
         self._validate_manifest()
 
     # --- manifest discipline ------------------------------------------------
 
     def _validate_manifest(self) -> None:
-        """The contribution must match the independent node pin and own the surface."""
+        """The contribution must match the independent node pin and declare through the broker."""
         pin = self.node_source
         object_info = pin["object_info"]
         if object_info.get("git_commit") != pin["commit"]:
@@ -166,8 +190,15 @@ class RampAdapter:
             raise RampAdapterError(
                 f"the contribution must declare exactly the {QUALIFIED_KIND} capability")
         writes = {(row["surface"], row["mode"]) for row in self.contribution["footprint"]["writes"]}
-        if (OVERRIDE_SURFACE, "exclusive") not in writes:
-            raise RampAdapterError("RAMP must own optimized_attention_override exclusively")
+        raw = sorted(surface for surface, _ in writes if is_raw_attention_surface(surface))
+        if raw:
+            raise RampAdapterError(
+                f"RAMP writes nothing raw: {', '.join(raw)} is retired — declare the "
+                f"{ATTENTION_SURFACE} {BROKER_VERB} through the host broker instead")
+        if (ATTENTION_SURFACE, BROKER_VERB) not in writes:
+            raise RampAdapterError(
+                f"RAMP must declare its {rp.CONTROL} {BROKER_VERB} on the {ATTENTION_SURFACE} "
+                f"attention resource")
         lowerings = self.contribution.get("lowerings", ())
         if len(lowerings) != 1:
             raise RampAdapterError("RAMP emits exactly one model lowering")
@@ -181,13 +212,21 @@ class RampAdapter:
     # --- pass lifecycle -----------------------------------------------------
 
     def reset(self) -> None:
-        """A fresh pass: clear the one-apply flag and the worker's path cache."""
+        """A fresh pass: clear the one-apply flag, the planned rows and the path cache."""
         self._applied = False
+        self._rows = {}
         rp.reset_worker()
 
     def wrapper(self, existing=None):
-        """The one Apply RAMP for this pass, merged into a previous patch."""
-        return rp.apply_anchors(existing, self.anchors, scale=self.scale, full_at=self.full_at)
+        """The one Apply RAMP for this pass, merged into a previous patch.
+
+        RAMP's declaration is built from the rows the plan read off the packed
+        layout, so the wrapper the worker runs declares exactly the share this
+        pass planned. A wrapper built before any plan has declared no rows yet,
+        which is the same thing a neutral pass declares: nothing.
+        """
+        return rp.apply_anchors(existing, self.anchors, scale=self.scale, full_at=self.full_at,
+                                rows=self._rows)
 
     def plan(self, pass_: SamplingPass):
         """Plan and police one active pass; ``None`` when every anchor is neutral."""
@@ -205,12 +244,12 @@ class RampAdapter:
         _, _, columns = bias
         covered, total = self._check_coverage(anchors, groups, columns, pass_.progress)
         path = self._choose_path()
-        blocks = self._check_blocks(pass_)
+        self._rows = rp.anchor_rows(columns)
         self._applied = True
         return RampEvidence(path=path, groups=tuple(sorted(groups)), columns=len(columns),
-                            covered_keys=covered, total_keys=total, blocks=blocks,
+                            covered_keys=covered, total_keys=total,
                             fallback=path == "widened",
-                            digest=self._digest(path, groups, columns, blocks))
+                            digest=self._digest(path, groups, columns))
 
     # --- enforcement --------------------------------------------------------
 
@@ -281,22 +320,11 @@ class RampAdapter:
                 "no silent share-to-multiplier fallback: the widened form supports multiplier only")
         return "widened"
 
-    def _check_blocks(self, pass_) -> int:
-        if pass_.blocks < 1:
-            raise RampAdapterError("skipped blocks: the pass declares no double block to patch")
-        seq_len = pass_.segments[-1][1]
-        required = -(-seq_len // rp.SPARK_BLOCK)
-        if pass_.blocks < required:
-            raise RampAdapterError(
-                f"skipped blocks: {required} blocks cover {seq_len} rows, {pass_.blocks} declared")
-        return pass_.blocks
-
-    def _digest(self, path, groups, columns, blocks) -> str:
+    def _digest(self, path, groups, columns) -> str:
         payload = json.dumps({
             "path": path,
             "groups": sorted([list(key) for key in groups]),
             "columns": [[spec["reference"], spec["index"]] for spec, _ in columns],
-            "blocks": blocks,
             "scale": self.scale,
             "full_at": self.full_at,
         }, sort_keys=True, separators=(",", ":"))

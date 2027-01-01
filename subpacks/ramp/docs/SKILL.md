@@ -29,14 +29,16 @@ log-sum-exp, so a reference ramps from absent at `0.0` to bit-identical stock at
 
 The pack-owned adapter (`ramp_adapter.py`) is the hook a worker calls once per
 sampling pass. It emits exactly one `MODEL → MODEL` node at `before_sample`,
-after the stock `ModelAttentionBackend`, and owns the
-`optimized_attention_override` surface exclusively. It refuses rather than
-approximating:
+after the stock `ModelAttentionBackend`, and declares RAMP's one `ramp.share`
+term on the host's canonical `attention` resource through the broker the step
+publishes on `transformer_options['attention_broker']`. It writes nothing raw. It
+refuses rather than approximating:
 
 - a **missing span** — a declared anchor whose reference group the conditioning
   does not carry;
-- a **skipped block** — a pass that does not patch every diffusion double block
-  of the sequence;
+- a **raw or missing declaration** — a contribution that re-adds the retired
+  `optimized_attention_override` wrapper or its `patch_replace:dit/double_block`
+  chain, or that declares no `share` on the canonical attention resource;
 - an **unexpected mask** — a mask not resolved to `(frames, grid)` floats for the
   layout's latent grid;
 - a **fallback** — no advertised attention path available, or a silent fall to
@@ -48,10 +50,11 @@ approximating:
 
 A neutral step (strength, outside strength and binding all `1.0`) skips RAMP and
 runs the model's own attention. The adapter reports bounded evidence — the chosen
-path, group and column counts, covered keys, blocks and a digest — never a tensor
-dump. The wrapper writes `optimized_attention_override` and `patches_replace` for
-the duration of a call and restores the previous values, or removes them, on
-exit, including on exception.
+path, group and column counts, covered keys and a digest — never a tensor dump.
+The wrapper declares its terms on the canonical attention resource for the
+duration of a call, through the broker the step publishes, and takes the
+declaration back on exit, including on exception; it installs no override and
+replaces no block.
 
 ## Steer a reference
 

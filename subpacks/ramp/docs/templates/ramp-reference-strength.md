@@ -19,8 +19,8 @@ Set `late_strength` to blend to a different value on the last step, `binding` to
 scale how much the prompt's words attend to the reference, and `clip_start` /
 `clip_end` to restrict the window.
 
-The strict adapter refuses a missing span, a skipped block, an unexpected mask or
-a silent fallback rather than approximating, and it applies exactly one anchor
+The strict adapter refuses a missing span, an unexpected mask or a silent
+fallback rather than approximating, and it applies exactly one anchor
 list per active pass. A neutral step skips RAMP and runs the model's own
 attention. Inspect the resolved rows and the emitted graph in the dry run before
 spending; the pack installs nothing on discovery.
