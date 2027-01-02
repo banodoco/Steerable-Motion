@@ -45,10 +45,6 @@
       "path": "docs/templates/steer-a-shot-with-a-dial.md"
     },
     {
-      "kind": "implementation",
-      "path": "comfy_nodes/__init__.py"
-    },
-    {
       "kind": "extension",
       "path": "extensions/steerable_motion.provider/rack.yaml"
     }
