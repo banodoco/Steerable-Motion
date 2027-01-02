@@ -684,12 +684,19 @@ def _load_compilation(preparation: Mapping[str, Any]) -> dict[str, Any]:
 def build_commitment_proposal(state: Mapping[str, Any], *,
                               compilation: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Compute a proposal, which becomes authority only at host admission."""
+    from h3.engine_facts import facts
+
     from .custody_payload import build_payload, payload_digest
 
     manifest = compilation if compilation is not None else _load_compilation(state["preparation"])
-    return {"version": 1, "namespace": "steerable_motion.build.v1",
-            "digest": payload_digest(build_payload(state, manifest)),
-            "output_roles": ["vibecomfy_run:0"]}
+    # The host resolves the selected deployment afresh. Verification recomputes
+    # through this same path and never accepts a worker-supplied seal.
+    bind_seal = getattr(facts(), "bind_deployment_seal", None)
+    if not callable(bind_seal):
+        raise ValueError("the engine cannot bind the deployment seal to this build")
+    return bind_seal({"version": 1, "namespace": "steerable_motion.build.v1",
+                      "digest": payload_digest(build_payload(state, manifest)),
+                      "output_roles": ["vibecomfy_run:0"]})
 
 
 def verify_build_execution_context(state: Mapping[str, Any], context: Mapping[str, Any], *,
