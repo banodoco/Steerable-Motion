@@ -435,18 +435,31 @@ def _combined_strength_mask(grants: list[tuple[Path, str, tuple[int, int], float
 
 def _audio_time_mask(grants: list[tuple[int, int, float]], fixed: list[tuple[int, int]], *,
                      frames: int, destination: Path) -> tuple[Path, list[float], list[float]]:
-    """Encode per-frame mean strengths as lossless 16-bit RGB FFV1.
+    """Integrate the audio mask on the native 40 Hz grid and transport it losslessly.
 
-    Each 24 fps frame covers exactly 2000 samples at 48 kHz. Fixed audio has
-    priority, generated overlaps use the maximum strength, and the internal
-    H3 padding has zero generation weight. Quantization is 1/65535.
+    The H3 audio latent ticks at 40 Hz, so a ``frames``-long sampled run carries
+    ``Ta = round(frames * 40 / 24)`` ticks and each tick covers exactly 1,200
+    samples of 48 kHz PCM. The creator's sample grants are integrated directly on
+    that grid: there is no 24 fps intermediate and no linear resampling, so the
+    scalars the paired setter receives are the ticks the grants describe. A tick
+    that runs past the sampled source is integrated over the samples the source
+    has. Fixed audio has priority, generated overlaps use the maximum strength,
+    and the internal H3 padding has zero generation weight. Quantization is
+    1/65535.
     """
     import struct
+
+    from h3.generation import (H3_AUDIO_SAMPLES_PER_FRAME, H3_AUDIO_SAMPLES_PER_TICK,
+                               H3_AUDIO_TICK_HZ, audio_tick_count)
+
+    ticks = audio_tick_count(frames)
+    source_samples = frames * H3_AUDIO_SAMPLES_PER_FRAME
     requested = []
     quantized = []
     raw = bytearray()
-    for frame in range(frames):
-        first, last = frame * 2000, (frame + 1) * 2000
+    for tick in range(ticks):
+        first = tick * H3_AUDIO_SAMPLES_PER_TICK
+        last = min(first + H3_AUDIO_SAMPLES_PER_TICK, source_samples)
         edges = {first, last}
         for start, end, _strength in grants:
             if start < last and end > first:
@@ -461,14 +474,14 @@ def _audio_time_mask(grants: list[tuple[int, int, float]], fixed: list[tuple[int
                 continue
             weight = max((strength for a, b, strength in grants if a < end and b > start), default=0.0)
             weighted += (end - start) * weight
-        value = weighted / 2000
+        value = weighted / (last - first)
         code = round(value * 65535)
         requested.append(value)
         quantized.append(code / 65535)
         raw.extend(struct.pack("<HHH", code, code, code) * 64)
     output = destination / "audio-time-mask.mkv"
     command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb48le",
-               "-video_size", "8x8", "-framerate", "24", "-i", "-", "-fflags", "+bitexact",
+               "-video_size", "8x8", "-framerate", str(H3_AUDIO_TICK_HZ), "-i", "-", "-fflags", "+bitexact",
                "-flags:v", "+bitexact", "-c:v", "ffv1",
                "-pix_fmt", "gbrp16le", str(output)]
     try:
@@ -477,26 +490,14 @@ def _audio_time_mask(grants: list[tuple[int, int, float]], fixed: list[tuple[int
                                   "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise CompilationError(f"could not encode or decode the managed audio mask: {exc}") from exc
-    if len(decoded) != frames * 8 * 8 * 8:
-        raise CompilationError("managed audio mask frame count does not match the target")
-    for frame, value in enumerate(quantized):
-        pixels = decoded[frame * 512:(frame + 1) * 512]
+    if len(decoded) != ticks * 8 * 8 * 8:
+        raise CompilationError("managed audio mask tick count does not match the target")
+    for tick, value in enumerate(quantized):
+        pixels = decoded[tick * 512:(tick + 1) * 512]
         expected = round(value * 65535)
         if any(struct.unpack_from("<H", pixels, pixel * 8)[0] != expected for pixel in range(64)):
-            raise CompilationError(f"managed audio mask frame {frame} failed lossless red-channel verification")
+            raise CompilationError(f"managed audio mask tick {tick} failed lossless red-channel verification")
     return output, requested, quantized
-
-
-def _resample_audio_mask(values: list[float], ticks: int) -> list[float]:
-    """Match torch linear interpolation with align_corners=False."""
-    result = []
-    for tick in range(ticks):
-        position = max(0.0, min(len(values) - 1, (tick + 0.5) * len(values) / ticks - 0.5))
-        left = int(position)
-        right = min(left + 1, len(values) - 1)
-        weight = position - left
-        result.append(values[left] * (1 - weight) + values[right] * weight)
-    return result
 
 
 def _prepare_source_grants(request: H3Request, assets: Mapping[str, Path], destination: Path, *,
@@ -666,12 +667,12 @@ def _prepare_source_grants(request: H3Request, assets: Mapping[str, Path], desti
         except ValueError as exc:
             raise CompilationError(str(exc)) from exc
         mask_grants = [(0, raw_frames * 2000, 1.0)] if still_source else generated_audio
-        path, requested_mask, decoded_mask = _audio_time_mask(mask_grants, fixed_audio_spans,
-                                                               frames=raw_frames, destination=destination)
+        path, requested_ticks, decoded_ticks = _audio_time_mask(mask_grants, fixed_audio_spans,
+                                                                 frames=raw_frames, destination=destination)
         bindings["audio_time_mask"] = path
+        # The transport is the projection: ``Ta`` scalars on the model's own grid.
         audio_mask_values = {"format": "FFV1 gbrp16le 8x8 uniform RGB, red channel", "precision": "1/65535",
-                             "requested_frame_values": requested_mask, "decoded_frame_values": decoded_mask,
-                             "resampled_40hz": _resample_audio_mask(decoded_mask, round(raw_frames * 40 / 24)),
+                             "requested_tick_values": requested_ticks, "decoded_tick_values": decoded_ticks,
                              "padding": "generated" if still_source else "keep"}
     replacement_audio = None
     if fixed_replacements:
@@ -1358,10 +1359,10 @@ def _bind_still_inputs(state: dict[str, Any]) -> None:
     finally:
         mask_raw.unlink(missing_ok=True)
     fixed_audio = [tuple(span) for row, span in owners if row["stream"] == "audio"]
-    audio_path, requested_audio, decoded_audio = _audio_time_mask(
+    audio_path, requested_ticks, decoded_ticks = _audio_time_mask(
         [(0, frames * 2000, 1.0)], fixed_audio, frames=frames, destination=destination)
     state["paths"].update(source_video=Path(source["path"]), video_mask_0=mask_path)
-    if any(requested_audio):
+    if any(requested_ticks):
         state["paths"]["audio_time_mask"] = audio_path
     for occurrence, binding in guide_bindings.items():
         state["paths"][binding] = Path(source["prepared_stills"][occurrence]["path"])
@@ -1371,7 +1372,7 @@ def _bind_still_inputs(state: dict[str, Any]) -> None:
     state["inputs"] = replace(state["inputs"], guides=tuple(guides),
         placed=({"occurrence": context_id, "input_binding": "source_video", "start_time": 0.0,
                  "frame_count": frames,
-                 **({"audio_mask_binding": "audio_time_mask"} if any(requested_audio) else {})},),
+                 **({"audio_mask_binding": "audio_time_mask"} if any(requested_ticks) else {})},),
         grants=({"stream": "video", "source_occurrence": context_id,
                  "region_raster": {"input_binding": "video_mask_0", "kind": "video",
                                    "channel": "red", "sampler_strength": 1.0}},))
@@ -1380,8 +1381,7 @@ def _bind_still_inputs(state: dict[str, Any]) -> None:
         "requested_frame_count": source["requested_frame_count"],
         "sampled_frame_count": frames, "delivered_frame_count": source["delivered_frame_count"],
         "video_time_mask": {"frame_values": video_mask, "padding": "generated except frozen still chunks"},
-        "audio_time_mask": {"requested_frame_values": requested_audio, "decoded_frame_values": decoded_audio,
-                            "resampled_40hz": _resample_audio_mask(decoded_audio, round(frames * 40 / 24)),
+        "audio_time_mask": {"requested_tick_values": requested_ticks, "decoded_tick_values": decoded_ticks,
                             "padding": "generated"},
     }
 
@@ -1448,7 +1448,7 @@ def _lower_job_masks(state: dict[str, Any]) -> None:
         return
     if not state["source_latent"]:
         return
-    from h3.generation import LIMITS, _socket_mask_values
+    from h3.generation import LIMITS, _socket_mask_tick_values
     from .spec import canonical_spec
 
     request, assets, destination = state["request"], state["assets"], state["destination"]
@@ -1479,15 +1479,14 @@ def _lower_job_masks(state: dict[str, Any]) -> None:
         canvas_size=size, preparation=state["preparation"])
     audio_mask = contribution['audio_mask_values']
     if audio_mask is not None:
-        decoded = audio_mask['decoded_frame_values']
-        factors = _socket_mask_values(state['socket_assembly'], 'audio', frames=len(decoded))
+        decoded = audio_mask['decoded_tick_values']
+        # The graph multiplies the provider's restrictions into the transported
+        # tick mask, so the evidence multiplies the same factors on the same
+        # native grid: a claim's frames round outward onto every tick they touch.
+        factors = _socket_mask_tick_values(state['socket_assembly'], frames=frames, ticks=len(decoded))
         if factors is not None:
-            # The native node resamples the graph's product, not its operands.
-            effective = [value * factor for value, factor in zip(decoded, factors, strict=True)]
-            source_ticks = audio_mask['resampled_40hz']
-            audio_mask.update(source_resampled_40hz=source_ticks,
-                provider_frame_multipliers=factors, effective_frame_values=effective,
-                resampled_40hz=_resample_audio_mask(effective, len(source_ticks)))
+            audio_mask.update(provider_tick_multipliers=factors,
+                effective_tick_values=[value * factor for value, factor in zip(decoded, factors, strict=True)])
     state["paths"].update(contribution["bindings"])
     inputs = state["inputs"]
     grants = [dict(grant) for grant in inputs.grants]

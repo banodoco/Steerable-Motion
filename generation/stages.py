@@ -169,12 +169,17 @@ def _sealed_plan(compilation: Mapping[str, Any], *, preparation: Mapping[str, An
     if isinstance(requested_audio_grants, list):
         audio_view["requested_grants"] = [dict(row) for row in requested_audio_grants if isinstance(row, Mapping)]
     if isinstance(audio_time_mask, Mapping):
+        # The transport already carries the model's own 40 Hz tick grid, so the
+        # effective mask is the decoded tick mask itself: nothing is resampled
+        # between the compiler's integration and the paired setter.
+        decoded = list(audio_time_mask.get("decoded_tick_values", []))
+        effective = audio_time_mask.get("effective_tick_values")
         audio_view["effective_40hz_mask"] = {
-            "values": list(audio_time_mask.get("resampled_40hz", [])),
-            "basis": "compiler resampling of the decoded per-frame mask",
+            "values": list(effective) if isinstance(effective, list) else decoded,
+            "basis": "direct 40 Hz integration of the decoded tick mask",
             "precision": audio_time_mask.get("precision"),
         }
-        audio_view["decoded_frame_mask"] = list(audio_time_mask.get("decoded_frame_values", []))
+        audio_view["decoded_frame_mask"] = decoded
     if isinstance(expected_audio_spans, list):
         audio_view["expected_delivered_sample_spans"] = [dict(row) for row in expected_audio_spans if isinstance(row, Mapping)]
     if audio_view:

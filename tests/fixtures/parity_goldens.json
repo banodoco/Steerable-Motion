@@ -5291,9 +5291,9 @@
      "inputs": {
       "custom_height": 0,
       "custom_width": 0,
-      "force_rate": 24,
+      "force_rate": 40,
       "format": "AnimateDiff",
-      "frame_load_cap": 73,
+      "frame_load_cap": 122,
       "start_time": 0.0,
       "video": "1fe3b26e22d29966-audio-time-mask.mkv"
      }
@@ -5804,9 +5804,9 @@
      "inputs": {
       "custom_height": 0,
       "custom_width": 0,
-      "force_rate": 24,
+      "force_rate": 40,
       "format": "AnimateDiff",
-      "frame_load_cap": 39,
+      "frame_load_cap": 65,
       "start_time": 0.0,
       "video": "908057fb60f6d489-audio-time-mask.mkv"
      }
