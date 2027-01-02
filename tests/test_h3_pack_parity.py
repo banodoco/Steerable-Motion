@@ -699,8 +699,20 @@ class GraphParityTests(unittest.TestCase):
             "mask_claims_receipt": result.get("socket_assembly", {}).get("mask_claims"),
         }, prepared)
         self.assertEqual(graph["socket_mask_apply"]["class_type"], "MiniMaxH3SetAVNoiseMask")
+        # F4 superseded by Plan 157 LM-2. The fixture claims frames [2, 10) at 0.25
+        # and [6, 14) at 0.5 of a 39-frame run. Claims now combine by ``min``, never
+        # by multiplying (so frames 10-13 stay 0.25, not 0.125), pool onto each
+        # canonical 1,4,4,4,4 cell by ``min`` (cells 1-3 hold 0.25, cell 4 holds
+        # 0.5) and reach the paired setter as ``Tv = 12`` uniform latent-cell
+        # planes, not 39 sampled frames it would resample into their neighbours.
         self.assertEqual(mask_values(graph, "socket_mask_video"),
-                         [1] * 2 + [0.25] * 4 + [0.125] * 4 + [0.5] * 4 + [1] * 25)
+                         [1.0] + [0.25] * 3 + [0.5] + [1.0] * 7)
+        self.assertEqual(graph["socket_mask_video_0"]["inputs"]["width"], 4)
+        self.assertEqual(graph["socket_mask_video_0"]["inputs"]["height"], 4)
+        # The audio stream has no temporal reducer here, so its claims stay
+        # frame-level: only frames [4, 7) are restricted, and only to 0.75.
+        self.assertEqual(mask_values(graph, "socket_mask_audio"),
+                         [1.0] * 4 + [0.75] * 3 + [1.0] * 32)
 
     def test_mask_native_restrict(self):
         provider = _socket_provider(mask_only=True)
@@ -726,6 +738,19 @@ class GraphParityTests(unittest.TestCase):
         }, prepared)
         self.assertEqual(graph["socket_mask_video_restrict"]["class_type"], "MaskComposite")
         self.assertFalse(any(r["class_type"] == "MiniMaxH3SetAVNoiseMask" for r in graph.values()))
+        # F4 superseded by Plan 157 LM-2. This request keeps the V2V
+        # ``source_mask`` path, so the same claims must arrive as a 39-frame
+        # raster at canvas size: pooled per canonical cell by ``min`` and
+        # broadcast back across the group. Frames 6-9 hold 0.25 (not 0.125), and
+        # the broadcast makes the kept ``max`` temporal reducer an identity.
+        self.assertEqual(mask_values(graph, "socket_mask_video"),
+                         [1.0] + [0.25] * 12 + [0.5] * 4 + [1.0] * 22)
+        self.assertEqual(graph["masked_edit"]["inputs"]["mask_temporal_reduce"], "max")
+        self.assertEqual(graph["socket_mask_video_0"]["inputs"]["width"], 1024)
+        # The native edit's ``source_mask`` is still the restriction composite, and
+        # the restriction it multiplies in is the pooled, broadcast raster above.
+        self.assertEqual(graph["masked_edit"]["inputs"]["source_mask"],
+                         ["socket_mask_video_restrict", 0])
 
     def test_mask_continuation_refusal(self):
         from generation.compile import compile_job

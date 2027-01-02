@@ -167,6 +167,11 @@ COMPILER_PORTS = {'model': 'MODEL', 'conditioning': 'CONDITIONING',
                   'conditioning_a': 'CONDITIONING', 'conditioning_b': 'CONDITIONING', 'guider': 'GUIDER',
                   'sampler': 'SAMPLER', 'latent': 'LATENT', 'sigmas': 'SIGMAS', 'noise': 'NOISE', 'length': 'INT'}
 
+#: The one combination a mask claim may use. A claim restricts H3-owned sampler
+#: strength; pooling and combining by ``min`` is what stops a grant maximum, or
+#: the temporal grouping of the sampler's own grid, from reopening a held frame.
+MASK_CLAIM_REDUCTION = 'min'
+
 
 def validate_socket_data(value: Any, label: str) -> None:
     """Socket declarations and converted values never carry local locators."""
@@ -304,6 +309,9 @@ def validate_lowering_records(owner: str, fields: Mapping[str, Any]) -> None:
             raise ValueError(f'{owner}: mask claim requires a declared mask_time parameter in frames')
         if isinstance(claim['strength'], str) and claim['strength'] not in parameters:
             raise ValueError(f'{owner}: mask strength parameter is not declared')
+        if claim.get('reduction', MASK_CLAIM_REDUCTION) != MASK_CLAIM_REDUCTION:
+            raise ValueError(f"{owner}: mask claim reduction must be {MASK_CLAIM_REDUCTION!r}; "
+                             "a claim can only restrict sampler strength")
 
 
 def resolve_provider_parameters(owner: str, fields: Mapping[str, Any], supplied: Any) -> Any:

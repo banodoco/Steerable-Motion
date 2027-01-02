@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Mapping, TypedDict
 
 from .engine_facts import facts
-from .timing import ContinuationTiming, frame_index, plan_continuation, smallest_h3_run_at_least
+from .timing import (ContinuationTiming, frame_index, plan_continuation, smallest_h3_run_at_least,
+                     temporal_group_span)
 
 
 class _BuilderSlotValues(TypedDict):
@@ -33,8 +34,13 @@ _BUILDER_SLOT_VALUES: _BuilderSlotValues = {"image": 9, "video": 3, "audio": 3}
 _JOB_LENGTH_FRAME_VALUES: _JobLengthFrameValues = {"min": 5, "max": 3600, "stride": 17}
 
 DEFAULT_SIZE = (1024, 576)
+
 CHARACTER_SWAP_ID = "character_swap_v1"
 REF2VA_MODEL = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+
+# The pinned H3 video VAE pools 16x16 image pixels into one latent cell, so the
+# paired setter's video mask grid is ``[Tv, H/16, W/16]`` (Plan 157, F8).
+H3_LATENT_PIXEL_POOL = 16
 
 # The limits are grouped by the request lever that owns each rule.
 LIMITS = {
@@ -740,12 +746,12 @@ def generation_timing(duration: Fraction | int | float) -> dict[str, Any]:
 
 
 def still_chunk(frame: int) -> list[int]:
-    """Return the complete H3 1,4,4,4,4 time chunk containing a frame."""
-    if type(frame) is not int or frame < 0:
-        raise ValueError("a still frame must be a non-negative integer")
-    cycle, offset = divmod(frame, 17)
-    first = cycle * 17 if offset == 0 else cycle * 17 + 1 + (offset - 1) // 4 * 4
-    return [first, first + (1 if offset == 0 else 4)]
+    """Return the complete H3 1,4,4,4,4 time chunk containing a frame.
+
+    The canonical group arithmetic has one home in ``h3.timing``; this name is
+    the still-placement view of it, so a chunk and a latent cell never disagree.
+    """
+    return list(temporal_group_span(frame))
 
 
 def still_frame_mask(stills: list[Mapping[str, Any]], *, raw_frames: int) -> list[float]:
@@ -1188,16 +1194,87 @@ def _apply_socket_lowerings(assembly: Mapping[str, Any], socket: str, values: Ma
     return result
 
 
-def _socket_mask_values(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
-    """Share the provider multipliers between emitted masks and their evidence."""
+def _socket_mask_claims(assembly: Mapping[str, Any], stream: str, *,
+                        frames: int) -> list[tuple[int, int, float]] | None:
+    """Resolve one stream's restrictive claims against the sampled run.
+
+    No claim ever grants permission: an unclaimed frame stays one, and a claim can
+    only lower the frames it covers. Claims covering one frame combine by ``min``
+    (the most restrictive holds), never by multiplying.
+    """
     claims = [claim for claim in assembly.get('mask_claims', ()) if claim['stream'] == stream]
     if not claims:
         return None
-    values = [1.0] * frames
+    spans = []
     for claim in claims:
-        for index in range(*claim['interval']):
-            values[index] *= claim['strength']
+        start, end = claim['interval']
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= frames:
+            raise ValueError(
+                f"provider mask claim on {stream} covers frames [{start}, {end}) outside the "
+                f"sampled run of {frames} frames")
+        spans.append((start, end, float(claim['strength'])))
+    return spans
+
+
+def _socket_mask_cells(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
+    """Project one stream's restrictive claims onto the grid its consumer applies.
+
+    Video claims pool to each canonical ``1,4,4,4,4`` temporal latent cell by
+    ``min``, so the paired ``MiniMaxH3SetAVNoiseMask`` receives ``Tv`` uniform
+    planes instead of the ``R`` sampled frames it would resample into their
+    neighbours. The audio stream has its own 40 Hz tick grid and no temporal
+    reducer here, so it keeps one restriction per frame.
+    """
+    spans = _socket_mask_claims(assembly, stream, frames=frames)
+    if spans is None:
+        return None
+    if stream == 'video':
+        from h3.masks import project_latent_grid
+
+        # H3 owns the whole run here; the claims restrict it and never grant it.
+        return list(project_latent_grid(frames=frames, grants=[(0, frames, 1.0)], holds=spans).cells)
+    values = [1.0] * frames
+    for start, end, strength in spans:
+        for index in range(start, end):
+            values[index] = min(values[index], strength)
     return values
+
+
+def _socket_mask_values(assembly: Mapping[str, Any], stream: str, *, frames: int) -> list[float] | None:
+    """Return the per-frame restriction raster a V2V ``source_mask`` receives.
+
+    The pooled cell is broadcast back across its own frames, so the kept
+    ``mask_temporal_reduce="max"`` reducer is an exact identity on the emitted
+    raster and a granted neighbour, or a grant maximum of its own, can never
+    reopen a frame a claim holds.
+    """
+    cells = _socket_mask_cells(assembly, stream, frames=frames)
+    if cells is None or stream != 'video':
+        return cells
+    from h3.masks import broadcast_latent_cells
+
+    return broadcast_latent_cells(cells, frames=frames)
+
+
+def _mask_planes(values: list[float], *, width: int, height: int, ident: str):
+    """Chain one uniform float plane per value into the single ``ident`` MASK."""
+    from itertools import groupby
+
+    from vibecomfy.nodes.core import ImageBatch, MaskToImage, RepeatImageBatch, SolidMask
+    from vibecomfy.templates import node
+
+    combined = None
+    for index, (value, run) in enumerate(groupby(values)):
+        count = sum(1 for _ in run)
+        plane = f'{ident}_{index}'
+        mask = SolidMask(value=value, width=width, height=height, _id=plane)
+        image = MaskToImage(mask=mask.out('MASK'), _id=f'{plane}_image').out('IMAGE')
+        if count > 1:
+            image = RepeatImageBatch(image=image, amount=count, _id=f'{plane}_repeat').out('IMAGE')
+        combined = image if combined is None else ImageBatch(
+            image1=combined, image2=image, _id=f'{plane}_join').out('IMAGE')
+    return node('ImageToMask', _outputs=('MASK',), image=combined,
+                channel='red', _id=ident).out('MASK')
 
 
 def _socket_mask(assembly: Mapping[str, Any], stream: str, *, frames: int,
@@ -1207,26 +1284,32 @@ def _socket_mask(assembly: Mapping[str, Any], stream: str, *, frames: int,
     These are compiler-owned core nodes, not a provider mask writer. Float
     masks stay in the graph instead of passing through an 8-bit image file.
     """
-    from itertools import groupby
-
-    from vibecomfy.nodes.core import ImageBatch, MaskToImage, RepeatImageBatch, SolidMask
-    from vibecomfy.templates import node
-
     values = _socket_mask_values(assembly, stream, frames=frames)
     if values is None:
         return None
-    combined = None
-    for index, (value, run) in enumerate(groupby(values)):
-        count = sum(1 for _ in run)
-        ident = f'socket_mask_{stream}_{index}'
-        mask = SolidMask(value=value, width=width, height=height, _id=ident)
-        image = MaskToImage(mask=mask.out('MASK'), _id=f'{ident}_image').out('IMAGE')
-        if count > 1:
-            image = RepeatImageBatch(image=image, amount=count, _id=f'{ident}_repeat').out('IMAGE')
-        combined = image if combined is None else ImageBatch(
-            image1=combined, image2=image, _id=f'{ident}_join').out('IMAGE')
-    return node('ImageToMask', _outputs=('MASK',), image=combined,
-                channel='red', _id=f'socket_mask_{stream}').out('MASK')
+    return _mask_planes(values, width=width, height=height, ident=f'socket_mask_{stream}')
+
+
+def _socket_latent_mask(assembly: Mapping[str, Any], *, frames: int, canvas: Mapping[str, Any]):
+    """Build the paired setter's video mask: one uniform plane per latent cell.
+
+    ``MiniMaxH3SetAVNoiseMask`` resizes the mask it is given onto the latent grid
+    by trilinear interpolation, so the ``R`` sampled frames let one restricted
+    frame bleed into its neighbours (a hold on frame 17 of a 22-frame run arrives
+    as ``3/14``, not zero). ``Tv`` uniform planes at the pinned 16x16
+    pixels-per-latent-cell grid are already that node's own grid, so the resize
+    has nothing left to interpolate and the restriction arrives exactly.
+    """
+    values = _socket_mask_cells(assembly, 'video', frames=frames)
+    if values is None:
+        return None
+    width, height = int(canvas['width']), int(canvas['height'])
+    if width % H3_LATENT_PIXEL_POOL or height % H3_LATENT_PIXEL_POOL:
+        raise ValueError(
+            f"canvas {width}x{height} is not a whole number of "
+            f"{H3_LATENT_PIXEL_POOL}x{H3_LATENT_PIXEL_POOL} latent cells")
+    return _mask_planes(values, width=width // H3_LATENT_PIXEL_POOL,
+                        height=height // H3_LATENT_PIXEL_POOL, ident='socket_mask_video')
 
 
 def guide_crop(modality: str, frame: int, source_range: list[int], delivered_frames: int,
@@ -2278,10 +2361,10 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
                                    latent=v2v.out("LATENT"), audio_mask=audio_mask)
                     sampling_latent = av_mask.out("latent")
             elif sockets.get('mask_claims'):
-                masks = {f'{stream}_mask': mask for stream in ('video', 'audio')
-                         if (mask := _socket_mask(sockets, stream, frames=frames,
-                             width=inputs.canvas['width'] if stream == 'video' else 1,
-                             height=inputs.canvas['height'] if stream == 'video' else 1)) is not None}
+                video_mask = _socket_latent_mask(sockets, frames=frames, canvas=inputs.canvas)
+                audio_mask = _socket_mask(sockets, 'audio', frames=frames, width=1, height=1)
+                masks = {f'{stream}_mask': mask for stream, mask in
+                         (('video', video_mask), ('audio', audio_mask)) if mask is not None}
                 sampling_latent = node('MiniMaxH3SetAVNoiseMask', _id='socket_mask_apply', _outputs=('latent',),
                     _native_ports={'native_input_names': ['latent', *masks],
                                    'native_input_types': ['LATENT', *['MASK' for _ in masks]],
