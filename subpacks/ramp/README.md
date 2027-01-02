@@ -34,9 +34,10 @@ operation's contract can be exercised on a plain CPU host.
   determine an anchor's effect: the packed-layout lookup (`reference_groups`),
   the strength/neutrality rules (`anchor_strength`, `is_neutral`), the
   mass-partitioning merge (`merge_weights`), the per-query/per-key bias
-  (`build_bias`), the attention-path fallback with its session cache
-  (`attention_paths`, `run_paths`, `DISABLED`), the widened fallback arithmetic
-  (`widened_bias`) and the wrapper's temporary-write discipline
+  (`build_bias`), the rows RAMP reads off the layout (`anchor_rows`), the
+  attention-path fallback with its session cache (`attention_paths`,
+  `run_paths`, `DISABLED`), the widened fallback arithmetic (`widened_bias`) and
+  the wrapper's one declaration through the host broker
   (`AnchorAttention.wrapper`).
 - `tests/test_ramp_paths.py` — the CPU fixture proof.
 - `ramp_adapter.py` — the strict pack-owned adapter (SM-6).
@@ -60,10 +61,11 @@ python -m pytest -q tests/test_ramp_adapter.py tests/test_ramp_paths.py
 ```
 
 `tests/test_ramp_paths.py` covers the nine paths SM-4 names: **neutral
-equivalence**, **four active anchors**, the **keyed wrapper**, **override**,
-**temporary block writes**, **restoration on exception**, a **missing slot**, the
-**widened math** (multiplier only), and **same-worker recovery**, plus the pinned
-layout helpers.
+equivalence**, **four active anchors**, the **keyed wrapper**, the broker
+**declaration**, **restoration on exception**, a **missing slot**, the **widened
+math** (multiplier only), and **same-worker recovery**, plus the pinned layout
+helpers. The raw `optimized_attention_override` write and its block replacement
+are retired: the wrapper declares one `share` through the host broker.
 
 `tests/test_ramp_adapter.py` exercises the strict adapter against the real
 pinned upstream math and the real node pin, through the host's own admission:
@@ -121,7 +123,14 @@ and column counts, covered keys, blocks and a digest — never a tensor dump.
   raises `AnchorLayoutError` and the anchor is skipped, not guessed; an anchor
   whose tag is not attached is skipped with a warning; the widened fallback
   supports `multiplier` only.
-- **State.** The wrapper writes `optimized_attention_override` and
-  `patches_replace` for the duration of a call and restores the previous values,
-  or removes them, on exit — including on exception. A second Apply RAMP merges
-  its references into the first.
+- **Declaration.** The wrapper declares its terms through the broker object the
+  host publishes on `transformer_options['attention_broker']`, for the duration
+  of the call only. It names the rows of each reference (`anchor_rows`, from
+  RAMP's own reading of the packed layout), compiles its own curve into the
+  term's `amount`, and writes nothing raw: with no broker on that slot it
+  refuses with `AnchorBrokerError` and one remedy rather than reinstalling the
+  override. A second Apply RAMP merges its references into the first, so the
+  merged wrapper still declares one term per gain — never two competing shares.
+  `scale` picks the host's verb (`share` fixes the mass below 1, `multiplier` is
+  the additive `pull`), and the host never learns `full_at`, a RAMP scale name or
+  a token count.
