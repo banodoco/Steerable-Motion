@@ -1425,16 +1425,8 @@ def _lower_job_masks(state: dict[str, Any]) -> None:
             raise CompilationError(str(exc)) from exc
         return
     if state.get("prefix"):
-        owners = state["job"]["placed"]
-        prefix = next(row for row in owners if row["stream"] == "video")
-        item = next(row for row in state["request"].value["media"]
-                    if row["occurrence_id"] == prefix["occurrence"])
-        state["paths"]["source_video"] = state["assets"][item["asset"]]
-        placed = tuple({**row, "input_binding": "source_video",
-                        "frame_count": prefix["interval"][1]} if row["stream"] == "video" else dict(row)
-                       for row in owners)
-        state["inputs"] = replace(state["inputs"], placed=placed,
-                                  grants=tuple(state["job"]["grants"]))
+        from h3.generation import _bind_prefix_inputs
+        _bind_prefix_inputs(state)
         return
     from h3.generation import _bind_insert_inputs, _is_insert_job
     if _is_insert_job(state["job"]):
@@ -1887,7 +1879,7 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
         raise CompilationError(str(exc)) from exc
     video_owners = [row for row in job["placed"] if row["stream"] == "video"]
     video_occurrences = {row["occurrence"] for row in video_owners}
-    from h3.generation import _bridge_context_plan, _is_bridge_job
+    from h3.generation import _bridge_context_plan, _is_bridge_job, is_backed_suffix_still
     bridge = None
     if _is_bridge_job(job):
         try:
@@ -1895,38 +1887,46 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
         except ValueError as exc:
             raise CompilationError(str(exc)) from exc
     stills = [row["still"] for row in video_owners if row.get("modality") == "image"]
+    moving = [row for row in video_owners if row.get("modality") == "video"]
+    placed_prefix = (len(moving) == 1 and moving[0]["interval"][0] == 0
+                    and moving[0]["interval"][1] < job["canvas"]["frames"])
     # Keep the existing single frame-zero chunk route and its requested-length
-    # source contract. New placements need the full sampled canvas binder.
-    still_canvas = bool(stills) and not (
+    # source contract. New placements need the full sampled canvas binder, but a
+    # preserved prefix routes its own context: stills inside its suffix are
+    # backed writers on that route, never a still canvas (Plan 157 LM-4).
+    still_canvas = bool(stills) and not placed_prefix and not (
         len(job["placed"]) == 1 and len(stills) == 1
         and stills[0]["requested_frame"] == 0 and stills[0]["hold"] == "chunk")
     if len(video_occurrences) > 1 and bridge is None:
-        prefix = next((row for row in video_owners if row.get("modality") == "video"
-                       and row["interval"][0] == 0 and row["interval"][1] < job["canvas"]["frames"]), None)
+        prefix = next((row for row in moving if row["interval"][0] == 0
+                       and row["interval"][1] < job["canvas"]["frames"]), None)
         if prefix is not None:
-            other = next(row for row in video_owners if row["occurrence"] != prefix["occurrence"])
-            raise CompilationError(f"{other['id']} and prefix {prefix['id']}: exact placements cannot share "
-                                   "this context; use two jobs")
-        if not still_canvas:
+            # A timeline still with a chunk hold is an exact owner inside the
+            # generated suffix and the prefix builder backs it, so it is never a
+            # second source and never changes which occurrence owns the context
+            # (Plan 157 LM-4).
+            other = next((row for row in video_owners if row["occurrence"] != prefix["occurrence"]
+                          and not is_backed_suffix_still(row)), None)
+            if other is not None:
+                raise CompilationError(f"{other['id']} and prefix {prefix['id']}: exact placements cannot share "
+                                       "this context; use two jobs")
+        if not stills:
             raise CompilationError("the source latent lowering currently requires one placed picture occurrence")
     video_grants = [row for row in job["grants"] if row["stream"] == "video" and row["action"] == "generate"]
     regional = any(not (grant.get("region") or {}).get("full_frame") for grant in video_grants)
     audio_grants = [row for row in job["grants"] if row["stream"] == "audio"
                     and row["action"] == "generate" and row["strength"] > 0]
-    placed_prefix = (len(video_owners) == 1 and video_owners[0].get("modality") == "video"
-                    and video_owners[0]["interval"][0] == 0
-                    and video_owners[0]["interval"][1] < job["canvas"]["frames"])
     from h3.generation import authored_control_refusal
     refusal = authored_control_refusal("place", "sealed_continuation", job["grants"]) if placed_prefix else None
     if refusal:
         raise CompilationError(refusal)
     if placed_prefix:
         for grant in job["grants"]:
-            end = video_owners[0]["interval"][1] * (2000 if grant["stream"] == "audio" else 1)
+            end = moving[0]["interval"][1] * (2000 if grant["stream"] == "audio" else 1)
             first, last = grant["interval"]
             if (grant["action"] == "generate" and grant["strength"] > 0
                     and max(0, first) < min(end, last)):
-                raise CompilationError(f"{grant['id']}: cannot modify continuation prefix {video_owners[0]['id']}; "
+                raise CompilationError(f"{grant['id']}: cannot modify continuation prefix {moving[0]['id']}; "
                                        "edit it first, then continue that result in a second job (two jobs)")
     continuation = placed_prefix and not video_grants
     adapters = job["model"].get("adapters", [])
@@ -1946,7 +1946,7 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
     from h3.generation import generation_timing, prepare_socket_assembly
     try:
         if continuation:
-            continuation_time = plan_continuation(source_end=Fraction(video_owners[0]['interval'][1], 24),
+            continuation_time = plan_continuation(source_end=Fraction(moving[0]['interval'][1], 24),
                 output_duration=Fraction(job['canvas']['frames'], 24))
             origin = continuation_time.source_frames - continuation_time.context_frames
             frame_map = tuple(range(origin, origin + continuation_time.raw_extension_frames))
@@ -1967,7 +1967,7 @@ def compile_job(job: Any, bindings: Mapping[str, Any], out_dir: str | Path) -> d
             arrangement='continuation' if continuation else 'bridge' if bridge is not None else 'native', kept_frames=kept_frames,
             kept_audio_samples=kept_audio_samples)
     except (ValueError, KeyError, TypeError) as exc:
-        label = f"{video_owners[0]['id']}: " if continuation else ""
+        label = f"{moving[0]['id']}: " if continuation else ""
         raise CompilationError(label + str(exc)) from exc
     destination.mkdir(parents=True, exist_ok=True)
     if adapters:

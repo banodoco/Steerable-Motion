@@ -271,6 +271,28 @@ LIMITS = {
 # Runtime pins stay identical; the admitted pass selects one inventory.
 LIMITS["place"]["node_requirements"].extend([{'when': 'captured_continuation', 'source': 'ComfyUI-H3-Motion-Context-MultiRef', 'repository': 'https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef.git', 'commit': '361624fb406b63eb6694442eac6c895fc1533a70', 'classes': ['MiniMaxH3AVExtensionController', 'MiniMaxH3AVSourceAudioModeParam', 'MiniMaxH3AVStartModeParam', 'MiniMaxH3AudioVAECompatibility', 'MiniMaxH3CropTo32', 'MiniMaxH3CustomKeyframes', 'MiniMaxH3FinalizeVHSOutput', 'MiniMaxH3GeneratedAVMaskedContext', 'MiniMaxH3LastActiveVHSPreviewBarrier', 'MiniMaxH3ReferenceToVideo', 'MiniMaxH3SigmaShift', 'MiniMaxH3SourceAudioPolicy', 'MiniMaxH3SourceAudioRegenLength', 'MiniMaxH3SourceAudioRegenMask', 'MiniMaxH3StartCanvasSelector', 'MiniMaxH3StartMaskedContext', 'MiniMaxH3StreamLiveExtensionAVToVHS', 'MiniMaxH3Validate24FPSVideo'], 'source_kind': 'astrid_rule', 'source_ref': 'Plan 66 CC-2'}, {'when': 'captured_continuation', 'source': 'ComfyUI-VideoHelperSuite', 'repository': 'https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git', 'commit': '4ee72c065db22c9d96c2427954dc69e7b908444b', 'classes': ['VHS_LoadVideoFFmpeg', 'VHS_VideoCombine'], 'source_kind': 'astrid_rule', 'source_ref': 'Plan 66 CC-2'}])
 
+# A preserved prefix whose suffix pins exact timeline stills also needs the
+# donor's backed keyframes writer, which relinks each still's latent step
+# instead of refusing the arrangement (Plan 157 LM-4, F2).
+LIMITS["place"]["node_requirements"].extend([
+    {"when": "prefix_stills", "source": "ComfyUI-H3-Motion-Context-MultiRef",
+     "repository": "https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef.git",
+     "commit": "361624fb406b63eb6694442eac6c895fc1533a70",
+     "classes": ["MiniMaxH3CustomKeyframesMasked"],
+     "source_kind": "astrid_rule", "source_ref": "Plan 157 LM-4"},
+])
+
+# The pinned backed-keyframes writer's declared native ports (Plan 157 LM-4, F2).
+# It is a picture-only writer: the incoming audio stream and its mask survive
+# unchanged, so no audio port is declared or bound.
+H3_BACKED_KEYFRAMES_PORTS = {
+    "native_input_names": ["latent", "vae", "keyframe_state", "indexing", "crop",
+                           "keyframe_position_1", "keyframe_image_1"],
+    "native_input_types": ["LATENT", "VAE", "STRING", "COMBO", "COMBO", "INT", "IMAGE"],
+    "native_output_names": ["latent"],
+    "native_output_types": ["LATENT"],
+}
+
 # These are compiler-owned operations, not provider patches. The footprint
 # describes managed ComfyUI patch surfaces only; H3 remains the sole mask writer.
 LIMITS["place"]["node_requirements"].extend([
@@ -1663,6 +1685,72 @@ class _PrefixContext:
     source: Mapping[str, Any]
     timing: ContinuationTiming
     guide_clocks: tuple[Mapping[str, Any], ...]
+    anchors: tuple[Mapping[str, Any], ...] = ()
+
+    @property
+    def node_classes(self) -> list[str]:
+        return ["MiniMaxH3CustomKeyframesMasked"] if self.anchors else []
+
+
+def _prefix_anchor_rows(stills: list[Mapping[str, Any]], *, origin: int, context_frames: int,
+                        raw_frames: int) -> list[Mapping[str, Any]]:
+    """Place each suffix still's exact hold on the sampled origin's own clock.
+
+    Delivered frames are measured against the delivered canvas; the sampled
+    graph only knows the relinked segment, so every anchor moves by ``origin``.
+    An anchor inside the preserved context is already protected upstream, which
+    the donor node refuses as two owners of one token.
+    """
+    rows = []
+    for row in stills:
+        still = row["still"]
+        local = still["requested_frame"] - origin
+        if local < context_frames or local >= raw_frames:
+            raise ValueError(f"{still['id']}: sampled frame {local} is outside the generated suffix "
+                             f"[{context_frames}, {raw_frames}); the prefix already owns it exactly")
+        rows.append({"occurrence": row["occurrence"], "id": still["id"], "binding": f"still_{row['occurrence']}",
+                     "delivered_frame": still["requested_frame"], "sampled_frame": local,
+                     "delivered_hold": list(still["delivered_hold"]),
+                     "sampled_chunk": [value - origin for value in still["snapped_chunk"]]})
+    return sorted(rows, key=lambda row: row["sampled_frame"])
+
+
+def _backed_still_latent(wf, context: _PrefixContext, inputs, latent, video_vae):
+    """Write every suffix still into its own sampled latent step, masked exactly.
+
+    The donor node is pinned at 361624fb: it encodes each still and overwrites
+    the complete H3 latent step that contains it, then zeroes that step in the
+    video noise mask and leaves the audio stream untouched (Plan 157 LM-4, F2).
+    """
+    from vibecomfy.nodes.core import LoadImage
+    from vibecomfy.templates import node
+
+    positions = [row["sampled_frame"] for row in context.anchors]
+    current = latent
+    for row in context.anchors:
+        loader = LoadImage(image="", _id=row["binding"])
+        wf.register_input(row["binding"], row["binding"], "image", "", type="CHOICE", default="",
+                          required=True, media_semantics="image")
+        current = node("MiniMaxH3CustomKeyframesMasked", _id=f"still_anchor_{row['occurrence']}",
+            _outputs=("latent",),
+            _native_ports=H3_BACKED_KEYFRAMES_PORTS,
+            latent=current, vae=video_vae,
+            keyframe_state=json.dumps({"count": 1, "positions": [row["sampled_frame"]]},
+                                      sort_keys=True, separators=(",", ":")),
+            indexing="0-based", crop="disabled",
+            keyframe_position_1=row["sampled_frame"], keyframe_image_1=loader.out("IMAGE")).out("latent")
+    assert positions == sorted(positions)
+    return current
+
+def is_backed_suffix_still(row: Mapping[str, Any]) -> bool:
+    """A timeline still whose chunk hold is an exact owner inside a generated suffix.
+
+    These are the only additional picture owners a preserved prefix can share
+    its context with: the donor's backed keyframes writer relinks each still's
+    latent step, so the still never becomes a second source (Plan 157 LM-4).
+    """
+    return (row.get("stream") == "video" and row.get("modality") == "image"
+            and (row.get("still") or {}).get("hold") == "chunk")
 
 
 def build_prefix_continuation_workflow(inputs: GenerationInputs):
@@ -1680,10 +1768,16 @@ def build_prefix_continuation_workflow(inputs: GenerationInputs):
         raise ValueError("prefix continuation requires one video prefix at frame 0")
     name = prefix.get("id", prefix["occurrence"])
     others = [row for row in inputs.placed if row.get("occurrence") != prefix["occurrence"]]
-    if others:
-        other = others[0].get("id", others[0]["occurrence"])
+    # A timeline still with a chunk hold is an exact owner *inside* the generated
+    # suffix: the donor's backed keyframes writer relinks that latent step to the
+    # still, so the suffix is preserved rather than refused (Plan 157 LM-4).
+    anchors = [row for row in others if is_backed_suffix_still(row)]
+    refused = [row for row in others if row not in anchors]
+    if refused:
+        other = refused[0].get("id", refused[0]["occurrence"])
         raise ValueError(f"{other} and prefix {name}: exact placements cannot share this context; use two jobs")
-    if len(video) != 1:
+    owners = [row for row in video if row.get("modality") == "video"]
+    if len(owners) != 1:
         raise ValueError(f"{name}: prefix continuation requires one picture owner")
     if prefix.get("source_offset") != 0:
         raise ValueError(f"{name}: source trim must start at the prefix origin; use an explicit timeline placement")
@@ -1737,7 +1831,10 @@ def build_prefix_continuation_workflow(inputs: GenerationInputs):
                                                 "denominator": audio_position.denominator}})
     return build_generation_workflow(
         replace(inputs, canvas={**inputs.canvas, "frames": timing.raw_extension_frames}, guides=tuple(guides)),
-        _source_context=_PrefixContext(prefix, timing, tuple(clocks)),
+        _source_context=_PrefixContext(
+            prefix, timing, tuple(clocks),
+            tuple(_prefix_anchor_rows(anchors, origin=origin, context_frames=timing.context_frames,
+                                      raw_frames=timing.raw_extension_frames))),
     )
 
 
@@ -1869,6 +1966,36 @@ def _bind_insert_inputs(state):
     state["inputs"] = replace(state["inputs"], canvas=job["canvas"], placed=placed, grants=tuple(job["grants"]))
     _insert_context_plan(state["inputs"])
     state["placement_builder"] = build_insert_workflow
+
+
+def backed_still_binding(occurrence: str) -> str:
+    """The managed run binding that carries one backed suffix still's image."""
+    return f"still_{occurrence}"
+
+
+def _bind_prefix_inputs(state) -> None:
+    """Bind the measured prefix source and every backed suffix still beside it.
+
+    The prefix stays the one picture source; each still is a managed input the
+    donor's backed writer installs on its own latent step (Plan 157 LM-4).
+    """
+    job = state["job"]
+    media = state["request"].value["media"]
+    prefix = next(row for row in job["placed"]
+                  if row["stream"] == "video" and row.get("modality") == "video")
+    item = next(row for row in media if row["occurrence_id"] == prefix["occurrence"])
+    state["paths"]["source_video"] = state["assets"][item["asset"]]
+    placed = []
+    for row in job["placed"]:
+        if row["occurrence"] == prefix["occurrence"]:
+            placed.append({**row, "input_binding": "source_video", "frame_count": prefix["interval"][1]})
+        elif is_backed_suffix_still(row):
+            still = next(item for item in media if item["occurrence_id"] == row.get("occurrence"))
+            state["paths"][backed_still_binding(row["occurrence"])] = state["assets"][still["asset"]]
+            placed.append(dict(row))
+        else:
+            placed.append(dict(row))
+    state["inputs"] = replace(state["inputs"], placed=tuple(placed), grants=tuple(job["grants"]))
 
 
 def _insert_checked_audio(waveform, *, frames: int, rate: int, ident: str, grid_samples: int | None = None):
@@ -2119,6 +2246,7 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
                  "commit": motion.revision,
                  "classes": ["MiniMaxH3AudioVAECompatibility"]
                             + (["MiniMaxH3ExistingVideoMaskedContext", "MiniMaxH3AssembleExtension"] if _source_context else [])
+                            + (list(_source_context.node_classes) if _source_context is not None else [])
                             + (list(_placement_context.node_classes) if _placement_context is not None else [])
                             + (["H3V2VGranularFractionalDenoise"] if masked_edit else [])
                             + (["MiniMaxH3SetAVNoiseMask"] if masked_edit and masked_edit.get("audio_mask_binding") else [])},
@@ -2138,6 +2266,7 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
             "delivered_frames": timing.requested_output_frames, "discarded_capacity_frames": timing.trim_tail_frames,
             "frame_map": list(range(origin, origin + timing.raw_extension_frames)),
             "guides": list(_source_context.guide_clocks),
+            "anchors": [dict(row) for row in _source_context.anchors],
             "delivery": "composition restores source pixels and PCM after model-output mux",
         }
     if _placement_context is not None:
@@ -2291,6 +2420,9 @@ def build_generation_workflow(inputs: GenerationInputs, *, _source_context: _Pre
             if _source_context is not None:
                 context = _existing_video_context(wf, _source_context, inputs, sampling_latent,
                                                   video_vae.out("VAE"), audio.out("audio_vae"))
+                if _source_context.anchors:
+                    context["sampling_latent"] = _backed_still_latent(
+                        wf, _source_context, inputs, context["sampling_latent"], video_vae.out("VAE"))
                 return {**context, "sampling_model": sampling_model, "video_vae": video_vae, "audio": audio}
             if masked_edit:
                 from vibecomfy.nodes.core import LoadImageMask
