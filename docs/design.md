@@ -267,3 +267,37 @@ exact source restoration in composition using stand-in generated media. A
 recipe dry run is evidence of admission and compilation, not live inference,
 provider availability, or picture/voice quality. The editorial skill integration
 and final trim belong to Plan 67 CS-8.
+
+## The model's own grid and exact delivery
+
+Creator intent is projected once onto the grid the pinned consumers sample.
+`h3.masks.project_latent_grid` pools grants by `max` and holds by `min` per
+canonical `1,4,4,4,4` latent cell - separately, then combined as
+`min(max(grants), min(holds))` - and broadcasts every pooled cell back across its
+group, so the kept `mask_temporal_reduce="max"` reducer is an identity and an
+unrestricted neighbour inside a four-frame group can never reopen a partial hold.
+`broadcast_latent_cells` refuses a raster whose length is not `Tv = 2 + 5k`. The
+paired `MiniMaxH3SetAVNoiseMask` receives `Tv` uniform planes at the pinned
+16x16-pixels-per-latent-cell grid, and the audio stream keeps one value per
+native 40 Hz tick (`Ta = round(24 fps frames * 40 / 24)`), never a resampled
+raster.
+
+The joined default - a continuation that also places stills inside its generated
+suffix - compiles one `ExistingVideoMaskedContext` plus one backed
+`MiniMaxH3CustomKeyframesMasked` writer per still, all on the sampled run's own
+clock. Its protected set is the preserved context plus each delivered hold, and a
+four-frame hold pools onto exactly the local steps its own frames occupy; because
+the sampled origin need not sit on a 17-frame boundary, one hold can straddle two
+cells and protects both. The audio stays the context's own mask, including its
+eight-tick feather.
+
+The dry run's `reference_view.latent_delivery` states the sampled frames, `Tv`,
+`Ta`, every hold and the protected and restricted steps, derived from the same
+functions the graph is built from. A compilation whose recorded transport or
+anchor disagrees with its own run is refused rather than published. Exact
+delivery is checked against the composed media rather than inferred: the
+preserved prefix and each still hold are compared with their own source bytes,
+and `take_range(lead_in="drop")` is the whole generated suffix. Plan 157's
+`tests/test_latent_mask_delivery.py` carries this proof, including its three
+named failures: a wrong stream or shape, an altered protected byte and a stale
+projection digest.
